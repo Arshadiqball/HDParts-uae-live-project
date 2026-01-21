@@ -1,0 +1,357 @@
+<?php
+
+namespace App\Http\Controllers\Admin;
+
+use App\Models\News;
+use App\Models\WebBannerModel;
+use App\Models\Categories;
+use App\Models\ProductModel;
+use App\Http\Controllers\Controller;
+use Illuminate\Http\Request;
+use Validator;
+
+class HomebannerController extends Controller
+{
+    /**
+     * Display a listing of the resource.
+     *
+     * @return \Illuminate\Http\Response
+     */
+     public function index()
+     {
+       
+        
+        $page_heading = "Banners";
+        $testimonial = WebBannerModel::where(['deleted' => 0])->orderby('id','desc')->get();
+
+        return view('admin.webbanners.list', compact('page_heading', 'testimonial'));
+     }
+     public function create($id='')
+    {
+
+        $page_heading = "Banner";
+        $mode = "create";
+        $testimonial = "";
+        
+        $all_categories = Categories::where('deleted', 0)
+            ->where('active', 1)
+            ->where('parent_id', 0)
+            ->orderBy('name')
+            ->get()
+            ->toArray();
+
+        // Separate parent (top-level) and subcategories
+        $category_list = [];        // id => name
+        $sub_category_list = [];    // parent_id => [id => name]
+
+        foreach ($all_categories as $category) {
+            if ($category['parent_id'] == 0) {
+                // Top-level parent
+                $category_list[$category['id']] = $category['name'];
+            } else {
+                // Sub-category grouped under its parent
+                $sub_category_list[$category['parent_id']][$category['id']] = $category['name'];
+            }
+        }
+
+         $filter = ['product.product_status' => 1];
+         
+        $params = [];
+        $params['search_key'] = $_GET['search_key'] ?? '';
+        $sortby = "product.id";
+        $sort_order = "desc";
+        $search_key = $params['search_key'];
+
+        
+        $products   = ProductModel::get_products_list($filter, $params, $sortby, $sort_order)->paginate(1000);
+        if($id > 0)
+        {
+          $testimonial = WebBannerModel::where(['id'=>$id])->first();
+          if ($testimonial) {
+              $page_heading = "Web Banners ";
+              $mode = "edit";
+
+
+
+          }else {
+              abort(404);
+          }
+        }
+        return view("admin.webbanners.create", compact('page_heading','testimonial', 'id','products','category_list'));
+    }
+     public function store(Request $request)
+     {
+         $status = "0";
+         $message = "";
+         $o_data = [];
+         $errors = [];
+         $redirectUrl = '';
+
+         $validator = Validator::make($request->all(), [
+             'name' => 'required'
+         ]);
+         if ($validator->fails()) {
+             $status = "0";
+             $message = "Validation error occured";
+             $errors = $validator->messages();
+         } else {
+             $input = $request->all();
+             $check_exist = WebBannerModel::where(['deleted' => 0, 'name' => $request->name])->where('id', '!=', $request->id)->get()->toArray();
+             if (empty($check_exist)) {
+                 $ins = [
+                     'name' => $request->name,
+                     //'description' => $request->description,
+                     //'button_link' => $request->button_link,
+                     'updated_at' => gmdate('Y-m-d H:i:s'),
+                     'active' => $request->active,
+                     'applies_to' => $request->applies_to??"",
+                     'category_id' =>$request->category_id??0,
+                     'product_id' =>$request->product_id??0
+
+
+                 ];
+                   
+
+              
+               
+                if ($file = $request->file("image")) {
+                    $response = image_upload($request,'banner_images','image');
+                    $dir = config('global.upload_path').config('global.banner_image_upload_dir');
+                    $file_name = time() . $file->getClientOriginalName();
+                    $file->move($dir, $file_name);
+                    //$file->storeAs(config('global.banner_image_upload_dir'),$file_name,'s3');
+                   // $ins['banner_image'] = $file_name;
+                    if($response['status']){
+                        $ins['banner_image'] = $response['link'];
+                    }
+                }
+
+
+
+
+                 if ($request->id != "") {
+
+                    WebBannerModel::where('id',$request->id)->update($ins);
+                     $news_id = $request->id;
+                     $status = "1";
+                     $message = "Banner updated succesfully";
+                 } else {
+
+                     $ins['created_at'] = gmdate('Y-m-d H:i:s');
+                     $news_id = WebBannerModel::insertGetId($ins);
+
+                     $status = "1";
+                     $message = "Banner Added Successfully";
+                 }
+
+             } else {
+                 $status = "0";
+                 $message = "Title should be unique";
+                 $errors['name'] = $request->name . " already added";
+             }
+
+         }
+         echo json_encode(['status' => $status, 'message' => $message, 'errors' => $errors]);
+     }
+
+     /**
+      * Display the specified resource.
+      *
+      * @param  int  $id
+      * @return \Illuminate\Http\Response
+      */
+     public function show($id)
+     {
+         //
+     }
+
+
+     /**
+      * Update the specified resource in storage.
+      *
+      * @param  \Illuminate\Http\Request  $request
+      * @param  int  $id
+      * @return \Illuminate\Http\Response
+      */
+     public function update(Request $request, $id)
+     {
+         //
+     }
+
+     /**
+      * Remove the specified resource from storage.
+      *
+      * @param  int  $id
+      * @return \Illuminate\Http\Response
+      */
+     public function destroy($id)
+     {
+         $status = "0";
+         $message = "";
+         $o_data = [];
+         $category = WebBannerModel::find($id);
+         if ($category) {
+             $category->deleted = 1;
+             $category->active = 0;
+             $category->updated_at = gmdate('Y-m-d H:i:s');
+
+             $category->save();
+             $status = "1";
+             $message = "Banner removed successfully";
+         } else {
+             $message = "Sorry!.. You cant do this?";
+         }
+
+         echo json_encode(['status' => $status, 'message' => $message, 'o_data' => $o_data]);
+
+     }
+     public function change_status(Request $request)
+     {
+         $status = "0";
+         $message = "";
+         if (WebBannerModel::where('id', $request->id)->update(['active' => $request->status])) {
+             $status = "1";
+             $msg = "Successfully activated";
+             if (!$request->status) {
+                 $msg = "Successfully deactivated";
+             }
+             $message = $msg;
+         } else {
+             $message = "Something went wrong";
+         }
+         echo json_encode(['status' => $status, 'message' => $message]);
+     }
+     public function deleteImage(Request $request)
+     {
+       if ($request->ajax()) {
+           $status = 0;
+           $message = '';
+           $event_id = $request->news_id;
+           $image = $request->image;
+           $newsObj = News::find($event_id);
+           $gallery = explode(",",$newsObj ->image);
+           if (($key = array_search($image, $gallery)) !== false) {
+              unset($gallery[$key]);
+              $newsObj->image = implode(",",$gallery);
+              $newsObj->save();
+              $status = "1";
+              $messsage = "Image Removed";
+           }
+
+           echo json_encode(['status' => $status, 'message' => $message]);
+
+       }
+     }
+
+     public function comments(Request $request)
+     {
+       if (!check_permission('category','View')) {
+           abort(404);
+       }
+       $page_heading = "News Comments";
+       $news = \App\Models\News::with('comment','comment.commentedBy')->where(['id' => $request->id])->where(['deleted' => 0])->orderby('id','desc')->get()->first();
+
+       return view('admin.news.comment', compact('page_heading', 'news'));
+     }
+
+
+    public function savecategory(Request $request)
+    {
+        $status = "0";
+        $message = "";
+        $o_data = [];
+        $errors = [];
+        $redirectUrl = '';
+
+        $validator = Validator::make($request->all(), [
+            'name' => 'required',
+        ]);
+        if ($validator->fails()) {
+            $status = "0";
+            $message = "Validation error occured";
+            $errors = $validator->messages();
+        } else {
+            $input = $request->all();
+            $check_exist = NewsCategories::where(['deleted' => 0, 'name' => $request->name, 'parent' => $request->parent_id])->where('id', '!=', $request->id)->get()->toArray();
+            if (empty($check_exist)) {
+                $ins = [
+                    'name' => $request->name,
+                    'updated_at' => gmdate('Y-m-d H:i:s'),
+                    'updated_uid' => session("user_id"),
+                    'parent' => $request->parent_id ?? 0,
+                    'active' => $request->active,
+                ];
+
+                if($request->file("image")){
+
+                    $response = image_save($request->file("image"),config('global.category_image_upload_dir'));
+                    if($response['status']){
+                        $ins['image'] = $response['link'];
+                    }
+                }
+                if($request->file("banner_image")){
+                    $response = image_save($request->file("banner_image"),config('global.category_image_upload_dir'));
+                    if($response['status']){
+                        $ins['banner_image'] = $response['link'];
+                    }
+                }
+                if ($request->id != "") {
+                    $category = NewsCategories::find($request->id);
+                    $category->update($ins);
+                    $status = "1";
+                    $message = "News Category updated succesfully";
+                } else {
+                    $ins['created_uid'] = session("user_id");
+                    $ins['created_at'] = gmdate('Y-m-d H:i:s');
+                    NewsCategories::create($ins);
+                    $status = "1";
+                    $message = "News Category added successfully";
+                }
+            } else {
+                $status = "0";
+                $message = "Name should be unique";
+                $errors['name'] = $request->name . " already added";
+            }
+
+        }
+        echo json_encode(['status' => $status, 'message' => $message, 'errors' => $errors]);
+    }
+    public function categorydestroy($id)
+    {
+        $status = "0";
+        $message = "";
+        $o_data = [];
+        $category = NewsCategories::find($id);
+        if ($category) {
+            $category->deleted = 1;
+            $category->active = 0;
+            $category->updated_at = gmdate('Y-m-d H:i:s');
+            $category->updated_uid = session("user_id");
+            $category->save();
+            $status = "1";
+            $message = "News Category removed successfully";
+        } else {
+            $message = "Sorry!.. You cant do this?";
+        }
+
+        echo json_encode(['status' => $status, 'message' => $message, 'o_data' => $o_data]);
+
+    }
+    public function category_change_status(Request $request)
+    {
+        $status = "0";
+        $message = "";
+        if (NewsCategories::where('id', $request->id)->update(['active' => $request->status])) {
+            $status = "1";
+            $msg = "Successfully activated";
+            if (!$request->status) {
+                $msg = "Successfully deactivated";
+            }
+            $message = $msg;
+        } else {
+            $message = "Something went wrong";
+        }
+        echo json_encode(['status' => $status, 'message' => $message]);
+    }
+
+}

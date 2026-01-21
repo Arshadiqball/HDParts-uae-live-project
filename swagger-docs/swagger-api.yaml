@@ -1,0 +1,3110 @@
+openapi: 3.0.0
+info:
+  title: HD Parts API Documentation
+  description: |
+    Complete API documentation for HD Parts application including authentication,
+    home functionality, promotions, search, and brand management.
+  version: 2.0.0
+  contact:
+    name: HD Parts API Support
+    email: support@hdparts.com
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+
+servers:
+  - url: http://127.0.0.1:8000/api/v2
+    description: Local development server
+  - url: https://api.hdparts.com/api/v2
+    description: Production server
+
+paths:
+  /auth/signup:
+    post:
+      tags:
+        - Authentication
+      summary: User Registration
+      description: Register a new user account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - first_name
+                - email
+                - dial_code
+                - phone
+                - device_type
+                - fcm_token
+                - password
+                - conf_password
+              properties:
+                first_name:
+                  type: string
+                  example: John
+                last_name:
+                  type: string
+                  example: Doe
+                email:
+                  type: string
+                  format: email
+                  example: john.doe@example.com
+                dial_code:
+                  type: string
+                  example: "+1"
+                phone:
+                  type: string
+                  example: "1234567890"
+                device_type:
+                  type: string
+                  example: android
+                fcm_token:
+                  type: string
+                  example: test_fcm_token_123
+                password:
+                  type: string
+                  format: password
+                  example: password123
+                conf_password:
+                  type: string
+                  format: password
+                  example: password123
+                device_cart_id:
+                  type: string
+                  example: cart_123
+                  description: Optional cart ID for merging
+      responses:
+        '201':
+          description: Registration successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: Registration Successful please verify your Mobile
+                  user:
+                    type: object
+        '200':
+          description: Validation error or user exists
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                  error:
+                    type: object
+
+  /auth/email_login:
+    post:
+      tags:
+        - Authentication
+      summary: Email Login
+      description: Login using email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - password
+                - device_type
+                - fcm_token
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: john.doe@example.com
+                password:
+                  type: string
+                  format: password
+                  example: password123
+                device_type:
+                  type: string
+                  example: android
+                fcm_token:
+                  type: string
+                  example: test_fcm_token_123
+                device_cart_id:
+                  type: string
+                  example: cart_123
+                is_web:
+                  type: boolean
+                  example: false
+      responses:
+        '200':
+          description: Login response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: Successfully logged in
+                  access_token:
+                    type: string
+                  token_type:
+                    type: string
+                    example: Bearer
+                  expires_at:
+                    type: string
+                  firebase_user_key:
+                    type: string
+                  user:
+                    type: object
+
+  /auth/social_login:
+    post:
+      tags:
+        - Authentication
+      summary: Social Login
+      description: Login using social media accounts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - first_name
+                - device_type
+                - fcm_token
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: john.doe@example.com
+                first_name:
+                  type: string
+                  example: John
+                last_name:
+                  type: string
+                  example: Doe
+                phone:
+                  type: string
+                  example: "1234567890"
+                dial_code:
+                  type: string
+                  example: "+1"
+                device_type:
+                  type: string
+                  example: android
+                fcm_token:
+                  type: string
+                  example: test_fcm_token_123
+                device_cart_id:
+                  type: string
+                  example: cart_123
+      responses:
+        '200':
+          description: Social login response
+
+  /auth/resend_code:
+    post:
+      tags:
+        - Authentication
+      summary: Resend Verification Code
+      description: Resend email verification code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - user_id
+              properties:
+                user_id:
+                  type: integer
+                  example: 1
+      responses:
+        '200':
+          description: Code resent successfully
+
+  /auth/confirm_code:
+    post:
+      tags:
+        - Authentication
+      summary: Confirm Verification Code
+      description: Verify email using OTP code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - user_id
+                - otp
+              properties:
+                user_id:
+                  type: integer
+                  example: 1
+                otp:
+                  type: string
+                  example: "1234"
+                device_cart_id:
+                  type: string
+                  example: cart_123
+      responses:
+        '200':
+          description: Verification response
+
+  /auth/resend_phone_code:
+    post:
+      tags:
+        - Authentication
+      summary: Resend Phone Code
+      description: Resend phone verification OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - user_id
+              properties:
+                user_id:
+                  type: integer
+                  example: 1
+      responses:
+        '200':
+          description: Phone code resent
+
+  /auth/confirm_phone_code:
+    post:
+      tags:
+        - Authentication
+      summary: Confirm Phone Code
+      description: Verify phone number using OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - user_id
+                - otp
+              properties:
+                user_id:
+                  type: integer
+                  example: 1
+                otp:
+                  type: string
+                  example: "1234"
+                is_social:
+                  type: integer
+                  example: 0
+      responses:
+        '200':
+          description: Phone verification response
+
+  /auth/forgot_password:
+    post:
+      tags:
+        - Authentication
+      summary: Forgot Password
+      description: Request password reset OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: john.doe@example.com
+                is_web:
+                  type: boolean
+                  example: false
+      responses:
+        '200':
+          description: Password reset OTP sent
+
+  /auth/reset_password_otp_verify:
+    post:
+      tags:
+        - Authentication
+      summary: Verify Reset Password OTP
+      description: Verify OTP for password reset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - password_reset_code
+                - otp
+              properties:
+                password_reset_code:
+                  type: string
+                otp:
+                  type: string
+                  example: "1234"
+      responses:
+        '200':
+          description: OTP verification response
+
+  /auth/reset_password:
+    post:
+      tags:
+        - Authentication
+      summary: Reset Password
+      description: Reset password with new password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - password_reset_code
+                - otp
+                - password
+              properties:
+                password_reset_code:
+                  type: string
+                otp:
+                  type: string
+                  example: "1234"
+                password:
+                  type: string
+                  format: password
+                  example: newpassword123
+      responses:
+        '200':
+          description: Password reset response
+
+  /auth/resend_forgot_password_otp:
+    post:
+      tags:
+        - Authentication
+      summary: Resend Forgot Password OTP
+      description: Resend OTP for password reset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - password_reset_code
+              properties:
+                password_reset_code:
+                  type: string
+      responses:
+        '200':
+          description: OTP resent
+
+  /auth/get_user_by_token:
+    post:
+      tags:
+        - Authentication
+      summary: Get User By Token
+      description: Get user details using access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+      responses:
+        '200':
+          description: User details
+
+  /auth/logout:
+    post:
+      tags:
+        - Authentication
+      summary: Logout
+      description: Logout user and clear device token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+      responses:
+        '200':
+          description: Logout successful
+
+  /auth/delete_user:
+    post:
+      tags:
+        - Authentication
+      summary: Delete Account
+      description: Delete user account permanently
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+      responses:
+        '200':
+          description: Account deleted
+
+  /home:
+    post:
+      tags:
+        - Home & General
+      summary: Get home page data
+      description: |
+        Retrieves comprehensive home page data including banners, activities,
+        service categories, and contact information.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_id:
+                  type: integer
+                  description: User ID for personalized content
+                  example: 123
+                city_id:
+                  type: integer
+                  description: City ID for location-based content
+                  example: 1
+                emirate_id:
+                  type: integer
+                  description: Emirate ID for regional content
+                  example: 1
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: ["0", "1"]
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Data retrieved successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      banner:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                              example: "1"
+                            title:
+                              type: string
+                              example: "Summer Sale"
+                            image:
+                              type: string
+                              example: "banners/summer_sale.jpg"
+                      activities:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                              example: "1"
+                            name:
+                              type: string
+                              example: "Automotive"
+                            image:
+                              type: string
+                              example: "activities/automotive.jpg"
+                      mobile:
+                        type: string
+                        example: "+971-50-123-4567"
+                      email:
+                        type: string
+                        example: "contact@hdparts.com"
+
+  /get_promotions:
+    post:
+      tags:
+        - Home & General
+      summary: Get promotional banners
+      description: Retrieves active promotional banners for display on the home page
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_id:
+                  type: integer
+                  description: User ID for personalized promotions
+                  example: 123
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: ["0", "1"]
+                    example: "1"
+                  message:
+                    type: string
+                    example: "data listed"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      list:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                              example: "1"
+                            title:
+                              type: string
+                              example: "Special Offer"
+                            image:
+                              type: string
+                              example: "promotions/special_offer.jpg"
+                            description:
+                              type: string
+                              example: "Get 50% off on selected items"
+
+  /get_home_search:
+    post:
+      tags:
+        - Home & General
+      summary: Search products and services
+      description: Search across products and services using a search key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - search_key
+              properties:
+                search_key:
+                  type: string
+                  description: Search term
+                  example: "car parts"
+                  minLength: 1
+                user_id:
+                  type: integer
+                  description: User ID for personalized search
+                  example: 123
+                city_id:
+                  type: integer
+                  description: City ID for location-based search
+                  example: 1
+                category_id:
+                  type: integer
+                  description: Category filter
+                  example: 5
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: ["0", "1"]
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Search results found"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      products:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                              example: "1"
+                            product_name:
+                              type: string
+                              example: "Brake Pads"
+                            price:
+                              type: string
+                              example: "99.99"
+                      services:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                              example: "1"
+                            name:
+                              type: string
+                              example: "Car Wash"
+                            price:
+                              type: string
+                              example: "25.00"
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Validation error occurred"
+                  errors:
+                    type: object
+                    properties:
+                      search_key:
+                        type: array
+                        items:
+                          type: string
+                        example: ["The search key field is required."]
+
+  /get_home_brands:
+    get:
+      tags:
+        - Home & General
+      summary: Get active brands
+      description: Retrieves list of active brands with their logos
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: ["0", "1"]
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Brands listed successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      brands:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                              example: "1"
+                            name:
+                              type: string
+                              example: "Bosch"
+                            slug:
+                              type: string
+                              example: "bosch"
+                            logo:
+                              type: string
+                              nullable: true
+                              example: "brands/1234567890_bosch.png"
+                              description: "Brand logo file path, null if no logo uploaded"
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Error fetching brands: Database connection failed"
+                  errors:
+                    type: object
+
+  /my_profile:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Get User Profile
+      description: Retrieve the authenticated user's profile information including posts, followers, and cart counts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+      responses:
+        '200':
+          description: Successful response with user profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "data fetched Successfully"
+                  error:
+                    type: array
+                    example: []
+                  oData:
+                    type: object
+
+  /update_user_profile:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Update User Profile
+      description: Update user profile information including name and image
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - access_token
+                - first_name
+                - last_name
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                first_name:
+                  type: string
+                  description: User's first name
+                  example: "John"
+                last_name:
+                  type: string
+                  description: User's last name
+                  example: "Doe"
+                user_image:
+                  type: string
+                  format: binary
+                  description: Profile image file (jpeg, png, jpg)
+      responses:
+        '200':
+          description: Successful response with updated profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Profile updated Successfully"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: object
+
+  /view_profile:
+    post:
+      tags:
+        - User Profile & Management
+      summary: View Another User's Profile
+      description: View another user's profile information including follow status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - user_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                user_id:
+                  type: string
+                  description: ID of the user profile to view
+                  example: "123"
+      responses:
+        '200':
+          description: Successful response with user profile and follow status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "data fetched Successfully"
+                  error:
+                    type: array
+                    example: []
+                  oData:
+                    type: object
+
+  /change_phone_number:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Change Phone Number
+      description: Initiate phone number change process by sending OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - dial_code
+                - phone
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                dial_code:
+                  type: string
+                  description: Country dial code
+                  example: "+971"
+                phone:
+                  type: string
+                  description: New phone number
+                  example: "501234567"
+      responses:
+        '200':
+          description: OTP sent for phone number verification
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Operation completed successfully"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: array
+                    example: []
+
+  /validate_otp_phone_email_update:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Validate OTP for Phone/Email Update
+      description: Validate OTP to confirm phone number or email change
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - type
+                - otp
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                type:
+                  type: integer
+                  description: Type of update (1 for phone, 2 for email)
+                  example: 1
+                otp:
+                  type: string
+                  description: OTP code received
+                  example: "123456"
+                dial_code:
+                  type: string
+                  description: Country dial code (required if type=1)
+                  example: "+971"
+                phone:
+                  type: string
+                  description: New phone number (required if type=1)
+                  example: "501234567"
+                email:
+                  type: string
+                  description: New email address (required if type=2)
+                  example: "user@example.com"
+      responses:
+        '200':
+          description: Phone number or email updated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Operation completed successfully"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: array
+                    example: []
+
+  /change_email:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Change Email Address
+      description: Initiate email change process by sending OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - email
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                email:
+                  type: string
+                  description: New email address
+                  example: "newemail@example.com"
+      responses:
+        '200':
+          description: OTP sent to new email for verification
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Please verify the otp"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: object
+                    properties:
+                      email:
+                        type: string
+                        example: "newemail@example.com"
+
+  /change_password:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Change Password
+      description: Change user's password by providing old and new password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - old_password
+                - new_password
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                old_password:
+                  type: string
+                  description: Current password
+                  example: "oldpassword123"
+                new_password:
+                  type: string
+                  description: New password
+                  example: "newpassword456"
+      responses:
+        '200':
+          description: Password changed successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Operation completed successfully"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: array
+                    example: []
+
+  /favourites:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Get User Favourites
+      description: Retrieve user's favourite pharmacies/vendors
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                limit:
+                  type: integer
+                  description: Number of items per page
+                  example: 10
+                page:
+                  type: integer
+                  description: Page number
+                  example: 1
+      responses:
+        '200':
+          description: Successful response with favourite pharmacies
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: ""
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      favourites:
+                        type: array
+                        items:
+                          type: object
+
+  /like_dislike:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Like/Dislike Product or Vendor
+      description: Toggle like/dislike status for a product or vendor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - id
+                - type
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                id:
+                  type: integer
+                  description: ID of the product or vendor
+                  example: 123
+                type:
+                  type: integer
+                  description: Type (1 for product, 2 for vendor)
+                  example: 1
+      responses:
+        '200':
+          description: Like/dislike action completed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "liked"
+                  error:
+                    type: array
+                    example: []
+                  oData:
+                    type: array
+                    example: []
+
+  /rated_products:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Get User Rated Products
+      description: Retrieve products that the user has rated
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                limit:
+                  type: integer
+                  description: Number of products per page
+                  example: 10
+                page:
+                  type: integer
+                  description: Page number
+                  example: 1
+                search_text:
+                  type: string
+                  description: Search term for product names
+                  example: "brake pad"
+                vendor_id:
+                  type: integer
+                  description: Filter by vendor ID
+                  example: 123
+                category_id:
+                  type: string
+                  description: Filter by category ID
+                  example: "5"
+                category_ids:
+                  type: string
+                  description: Filter by multiple category IDs
+                  example: "1,2,3"
+                start_price:
+                  type: number
+                  description: Minimum price filter
+                  example: 50.00
+                end_price:
+                  type: number
+                  description: Maximum price filter
+                  example: 500.00
+                ratting:
+                  type: number
+                  description: Minimum rating filter
+                  example: 4.0
+      responses:
+        '200':
+          description: Successful response with rated products
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: ""
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      list:
+                        type: array
+                        items:
+                          type: object
+
+  /add_address:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Add User Address
+      description: Add a new address for the user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - latitude
+                - longitude
+                - location
+                - building_name
+                - address
+                - is_default
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                full_name:
+                  type: string
+                  description: Full name for this address
+                  example: "John Doe"
+                dial_code:
+                  type: string
+                  description: Country dial code
+                  example: "+971"
+                phone:
+                  type: string
+                  description: Phone number for this address
+                  example: "501234567"
+                address:
+                  type: string
+                  description: Full address
+                  example: "123 Main Street, Dubai"
+                country_id:
+                  type: integer
+                  description: Country ID
+                  example: 1
+                emitrate_id:
+                  type: integer
+                  description: State/Emirate ID
+                  example: 2
+                city_id:
+                  type: integer
+                  description: City ID
+                  example: 3
+                area_id:
+                  type: integer
+                  description: Area ID
+                  example: 4
+                apartment:
+                  type: string
+                  description: Apartment/Unit number
+                  example: "Apt 101"
+                street:
+                  type: string
+                  description: Street name
+                  example: "Main Street"
+                land_mark:
+                  type: string
+                  description: Nearby landmark
+                  example: "Near Dubai Mall"
+                building_name:
+                  type: string
+                  description: Building name
+                  example: "Tower A"
+                latitude:
+                  type: string
+                  description: Latitude coordinate
+                  example: "25.2048"
+                longitude:
+                  type: string
+                  description: Longitude coordinate
+                  example: "55.2708"
+                location:
+                  type: string
+                  description: Location name/description
+                  example: "Dubai Marina"
+                address_type:
+                  type: integer
+                  description: Address type (0=Home, 1=Work, etc.)
+                  example: 0
+                is_default:
+                  type: integer
+                  description: Set as default address (1=yes, 0=no)
+                  example: 1
+      responses:
+        '200':
+          description: Address added successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Address added successfully"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: array
+                    items:
+                      type: object
+
+  /edit_address:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Edit User Address
+      description: Update an existing user address
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - address_id
+                - latitude
+                - longitude
+                - location
+                - building_name
+                - address
+                - is_default
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                address_id:
+                  type: integer
+                  description: ID of the address to update
+                  example: 123
+                full_name:
+                  type: string
+                  description: Full name for this address
+                  example: "John Doe"
+                dial_code:
+                  type: string
+                  description: Country dial code
+                  example: "+971"
+                phone:
+                  type: string
+                  description: Phone number for this address
+                  example: "501234567"
+                address:
+                  type: string
+                  description: Full address
+                  example: "123 Main Street, Dubai"
+                country_id:
+                  type: integer
+                  description: Country ID
+                  example: 1
+                emitrate_id:
+                  type: integer
+                  description: State/Emirate ID
+                  example: 2
+                city_id:
+                  type: integer
+                  description: City ID
+                  example: 3
+                area_id:
+                  type: integer
+                  description: Area ID
+                  example: 4
+                apartment:
+                  type: string
+                  description: Apartment/Unit number
+                  example: "Apt 101"
+                street:
+                  type: string
+                  description: Street name
+                  example: "Main Street"
+                land_mark:
+                  type: string
+                  description: Nearby landmark
+                  example: "Near Dubai Mall"
+                building_name:
+                  type: string
+                  description: Building name
+                  example: "Tower A"
+                latitude:
+                  type: string
+                  description: Latitude coordinate
+                  example: "25.2048"
+                longitude:
+                  type: string
+                  description: Longitude coordinate
+                  example: "55.2708"
+                location:
+                  type: string
+                  description: Location name/description
+                  example: "Dubai Marina"
+                address_type:
+                  type: integer
+                  description: Address type (0=Home, 1=Work, etc.)
+                  example: 0
+                is_default:
+                  type: integer
+                  description: Set as default address (1=yes, 0=no)
+                  example: 1
+      responses:
+        '200':
+          description: Address updated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Address updated successfully"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: array
+                    items:
+                      type: object
+
+  /delete_address:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Delete User Address
+      description: Delete an existing user address
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - address_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                address_id:
+                  type: integer
+                  description: ID of the address to delete
+                  example: 123
+      responses:
+        '200':
+          description: Address deleted successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Address deleted successfully"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: array
+                    items:
+                      type: object
+
+  /list_address:
+    post:
+      tags:
+        - User Profile & Management
+      summary: List User Addresses
+      description: Get all addresses for the authenticated user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+      responses:
+        '200':
+          description: Addresses fetched successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Address fetched successfully"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: array
+                    items:
+                      type: object
+
+  /set_default:
+    post:
+      tags:
+        - User Profile & Management
+      summary: Set Default Address
+      description: Set an address as the default address for the user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - address_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                address_id:
+                  type: integer
+                  description: ID of the address to set as default
+                  example: 123
+      responses:
+        '200':
+          description: Address set as default successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Address set as default"
+                  errors:
+                    type: array
+                    example: []
+                  oData:
+                    type: array
+                    items:
+                      type: object
+
+  /list_products:
+    post:
+      tags:
+        - Products
+      summary: List Products
+      description: Get a paginated list of products with various filtering options
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                limit:
+                  type: integer
+                  description: Number of products per page (default 10)
+                  example: 10
+                page:
+                  type: integer
+                  description: Page number (default 1)
+                  example: 1
+                search_text:
+                  type: string
+                  description: Search term for product names
+                  example: "brake pad"
+                vendor_id:
+                  type: integer
+                  description: Filter by specific vendor ID
+                  example: 123
+                activity_id:
+                  type: integer
+                  description: Filter by activity ID
+                  example: 1
+                category_id:
+                  type: string
+                  description: Single category ID
+                  example: "5"
+                category_ids:
+                  type: string
+                  description: Comma-separated category IDs
+                  example: "1,2,3"
+                start_price:
+                  type: number
+                  description: Minimum price filter
+                  example: 50.00
+                end_price:
+                  type: number
+                  description: Maximum price filter
+                  example: 500.00
+                ratting:
+                  type: number
+                  description: Minimum rating filter
+                  example: 4.0
+                cuisines_ids:
+                  type: string
+                  description: Comma-separated cuisine IDs
+                  example: "1,2,3"
+      responses:
+        '200':
+          description: Successful response with product list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: ""
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      list:
+                        type: array
+                        items:
+                          type: object
+
+  /product_filters:
+    post:
+      tags:
+        - Products
+      summary: Get Product Filters
+      description: Retrieve available filters for products including categories, cuisines, and price ranges
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                vendor_id:
+                  type: integer
+                  description: Filter by specific vendor ID
+                  example: 123
+                category_id:
+                  type: string
+                  description: Filter categories by category ID
+                  example: "5"
+                activity_id:
+                  type: integer
+                  description: Filter by activity ID
+                  example: 1
+                cuisines_ids:
+                  type: string
+                  description: Filter cuisines by IDs
+                  example: "1,2,3"
+                test:
+                  type: boolean
+                  description: Test mode for updating ratings
+                  example: false
+      responses:
+        '200':
+          description: Successful response with filter options
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: ""
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      min_price:
+                        type: string
+                        description: Minimum product price
+                        example: "10.00"
+                      max_price:
+                        type: string
+                        description: Maximum product price
+                        example: "999.99"
+                      categories:
+                        type: array
+                        items:
+                          type: object
+                      Cuisine:
+                        type: array
+                        items:
+                          type: object
+
+  /product_details:
+    post:
+      tags:
+        - Products
+      summary: Get Product Details
+      description: Retrieve detailed information about a specific product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - product_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                product_id:
+                  type: integer
+                  description: ID of the product to retrieve
+                  example: 123
+                product_variant_id:
+                  type: integer
+                  description: Specific variant ID of the product
+                  example: 456
+                sattr:
+                  type: string
+                  description: JSON string of selected attributes
+                  example: '{"color": "red", "size": "large"}'
+      responses:
+        '200':
+          description: Successful response with product details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: integer
+                    example: 1
+                  message:
+                    type: string
+                    example: ""
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Validation error occurred"
+                  errors:
+                    type: object
+                  oData:
+                    type: array
+                    example: []
+
+  /featured_product_details:
+    post:
+      tags:
+        - Products
+      summary: Get Featured Product Details
+      description: Retrieve details of a featured product including associated stores
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - master_product_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                master_product_id:
+                  type: integer
+                  description: Master product ID for featured product
+                  example: 789
+                limit:
+                  type: integer
+                  description: Number of stores per page (default 10)
+                  example: 10
+                page:
+                  type: integer
+                  description: Page number (default 1)
+                  example: 1
+      responses:
+        '200':
+          description: Successful response with featured product details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: ""
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      product_details:
+                        type: object
+                      pharmacies:
+                        type: array
+                        items:
+                          type: object
+
+  /list_moda_products:
+    post:
+      tags:
+        - Products
+      summary: List MODA Products
+      description: Get a list of MODA products filtered by subcategory and user gender
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - moda_sub_category
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                moda_sub_category:
+                  type: integer
+                  description: MODA subcategory ID
+                  example: 5
+                limit:
+                  type: integer
+                  description: Number of products per page (default 10)
+                  example: 10
+                page:
+                  type: integer
+                  description: Page number (default 1)
+                  example: 1
+                search_text:
+                  type: string
+                  description: Search term for product names
+                  example: "dress"
+                store_id:
+                  type: integer
+                  description: Filter by specific store ID
+                  example: 123
+                sort_by_price:
+                  type: string
+                  description: Sort by price (asc/desc)
+                  example: "asc"
+                sort_by_newest:
+                  type: boolean
+                  description: Sort by newest first
+                  example: true
+      responses:
+        '200':
+          description: Successful response with MODA products list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: ""
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      moda_sub_category:
+                        type: object
+                      list:
+                        type: array
+                        items:
+                          type: object
+
+  /add_to_cart:
+    post:
+      tags:
+        - Product Cart Management
+      summary: Add Product to Cart
+      description: Add a product or service to the user's shopping cart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - product_id
+                - quantity
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                product_id:
+                  type: integer
+                  description: ID of the product to add to cart
+                  example: 123
+                product_variant_id:
+                  type: integer
+                  description: Product variant ID (if applicable)
+                  example: 456
+                quantity:
+                  type: integer
+                  description: Quantity of the product to add
+                  example: 2
+                  minimum: 1
+                sattr:
+                  type: string
+                  description: JSON string of selected attributes
+                  example: '{"color": "red", "size": "large"}'
+                vendor_id:
+                  type: integer
+                  description: Vendor ID for the product
+                  example: 789
+                device_cart_id:
+                  type: string
+                  description: Device-specific cart identifier
+                  example: "device_cart_123"
+      responses:
+        '200':
+          description: Product added to cart successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: ["0", "1"]
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Product added to cart successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      cart_id:
+                        type: integer
+                        example: 123
+                      cart_count:
+                        type: integer
+                        example: 3
+        '400':
+          description: Validation error or product unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Product is out of stock"
+                  errors:
+                    type: object
+
+  /get_cart:
+    post:
+      tags:
+        - Product Cart Management
+      summary: Get Cart Contents
+      description: Retrieve all items in the user's shopping cart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                device_cart_id:
+                  type: string
+                  description: Device-specific cart identifier for guest users
+                  example: "device_cart_123"
+      responses:
+        '200':
+          description: Cart contents retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Cart data retrieved successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      cart_items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            cart_id:
+                              type: integer
+                              example: 123
+                            product_id:
+                              type: integer
+                              example: 456
+                            product_name:
+                              type: string
+                              example: "Brake Pads"
+                            quantity:
+                              type: integer
+                              example: 2
+                            price:
+                              type: string
+                              example: "99.99"
+                            total_price:
+                              type: string
+                              example: "199.98"
+                      subtotal:
+                        type: string
+                        example: "299.98"
+                      tax_amount:
+                        type: string
+                        example: "15.00"
+                      total_amount:
+                        type: string
+                        example: "314.98"
+                      cart_count:
+                        type: integer
+                        example: 3
+
+  /update_cart:
+    post:
+      tags:
+        - Product Cart Management
+      summary: Update Cart Item
+      description: Update quantity of a specific item in the cart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - cart_id
+                - quantity
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                cart_id:
+                  type: integer
+                  description: Cart item ID to update
+                  example: 123
+                quantity:
+                  type: integer
+                  description: New quantity for the cart item
+                  example: 3
+                  minimum: 1
+                device_cart_id:
+                  type: string
+                  description: Device-specific cart identifier for guest users
+                  example: "device_cart_123"
+      responses:
+        '200':
+          description: Cart item updated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: ["0", "1"]
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Cart updated successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      cart_count:
+                        type: integer
+                        example: 4
+                      updated_total:
+                        type: string
+                        example: "399.97"
+        '400':
+          description: Invalid cart item or quantity
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Invalid cart item or insufficient stock"
+                  errors:
+                    type: object
+
+  /delete_cart:
+    post:
+      tags:
+        - Product Cart Management
+      summary: Delete Cart Item
+      description: Remove a specific item from the shopping cart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - cart_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                cart_id:
+                  type: integer
+                  description: Cart item ID to remove
+                  example: 123
+                device_cart_id:
+                  type: string
+                  description: Device-specific cart identifier for guest users
+                  example: "device_cart_123"
+      responses:
+        '200':
+          description: Cart item deleted successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Item removed from cart"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      cart_count:
+                        type: integer
+                        example: 2
+                      updated_total:
+                        type: string
+                        example: "199.98"
+
+  /clear_cart:
+    post:
+      tags:
+        - Product Cart Management
+      summary: Clear Cart
+      description: Remove all items from the shopping cart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                device_cart_id:
+                  type: string
+                  description: Device-specific cart identifier for guest users
+                  example: "device_cart_123"
+      responses:
+        '200':
+          description: Cart cleared successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Cart cleared successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      cart_count:
+                        type: integer
+                        example: 0
+
+  /checkout:
+    post:
+      tags:
+        - Product Cart Management
+      summary: Checkout Cart
+      description: Process cart checkout and prepare for payment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - address_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                address_id:
+                  type: integer
+                  description: Delivery address ID
+                  example: 123
+                payment_method:
+                  type: string
+                  description: Payment method (cash, card, wallet)
+                  example: "card"
+                coupon_code:
+                  type: string
+                  description: Applied coupon code
+                  example: "SAVE10"
+                delivery_notes:
+                  type: string
+                  description: Special delivery instructions
+                  example: "Leave at front door"
+                device_cart_id:
+                  type: string
+                  description: Device-specific cart identifier for guest users
+                  example: "device_cart_123"
+      responses:
+        '200':
+          description: Checkout processed successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Checkout successful"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      order_summary:
+                        type: object
+                        properties:
+                          subtotal:
+                            type: string
+                            example: "299.98"
+                          discount:
+                            type: string
+                            example: "29.99"
+                          tax:
+                            type: string
+                            example: "13.50"
+                          delivery_fee:
+                            type: string
+                            example: "5.00"
+                          total_amount:
+                            type: string
+                            example: "288.49"
+                      payment_url:
+                        type: string
+                        example: "https://payment.gateway.com/pay/123abc"
+        '400':
+          description: Checkout validation error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Invalid address or cart is empty"
+                  errors:
+                    type: object
+
+  /apply_coupon:
+    post:
+      tags:
+        - Product Cart Management
+      summary: Apply Coupon
+      description: Apply a coupon code to the cart for discount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - coupon_code
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                coupon_code:
+                  type: string
+                  description: Coupon code to apply
+                  example: "SAVE10"
+                device_cart_id:
+                  type: string
+                  description: Device-specific cart identifier for guest users
+                  example: "device_cart_123"
+      responses:
+        '200':
+          description: Coupon applied successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: ["0", "1"]
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Coupon applied successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      discount_amount:
+                        type: string
+                        example: "29.99"
+                      discount_percentage:
+                        type: string
+                        example: "10"
+                      new_total:
+                        type: string
+                        example: "269.99"
+        '400':
+          description: Invalid or expired coupon
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Invalid coupon code or coupon has expired"
+                  errors:
+                    type: object
+
+  /my_orders:
+    post:
+      tags:
+        - Order Management
+      summary: Get User Orders
+      description: Retrieve list of orders for the authenticated user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                limit:
+                  type: integer
+                  description: Number of orders per page (default 10)
+                  example: 10
+                page:
+                  type: integer
+                  description: Page number (default 1)
+                  example: 1
+                status:
+                  type: string
+                  description: Filter by order status (pending, confirmed, delivered, cancelled)
+                  example: "pending"
+                search_text:
+                  type: string
+                  description: Search in order number or product names
+                  example: "brake"
+      responses:
+        '200':
+          description: Orders retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Orders retrieved successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      orders:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            order_id:
+                              type: integer
+                              example: 123
+                            order_number:
+                              type: string
+                              example: "ORD-2025-001234"
+                            status:
+                              type: string
+                              example: "pending"
+                            total_amount:
+                              type: string
+                              example: "299.98"
+                            order_date:
+                              type: string
+                              example: "2025-01-15 10:30:00"
+                            items_count:
+                              type: integer
+                              example: 3
+                      pagination:
+                        type: object
+                        properties:
+                          total:
+                            type: integer
+                            example: 25
+                          current_page:
+                            type: integer
+                            example: 1
+                          per_page:
+                            type: integer
+                            example: 10
+
+  /my_order_details:
+    post:
+      tags:
+        - Order Management
+      summary: Get Order Details
+      description: Retrieve detailed information about a specific order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - order_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                order_id:
+                  type: integer
+                  description: Order ID to retrieve details for
+                  example: 123
+      responses:
+        '200':
+          description: Order details retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Order details retrieved successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      order:
+                        type: object
+                        properties:
+                          order_id:
+                            type: integer
+                            example: 123
+                          order_number:
+                            type: string
+                            example: "ORD-2025-001234"
+                          status:
+                            type: string
+                            example: "confirmed"
+                          total_amount:
+                            type: string
+                            example: "299.98"
+                          subtotal:
+                            type: string
+                            example: "269.98"
+                          tax_amount:
+                            type: string
+                            example: "20.00"
+                          delivery_fee:
+                            type: string
+                            example: "10.00"
+                          discount_amount:
+                            type: string
+                            example: "0.00"
+                          order_date:
+                            type: string
+                            example: "2025-01-15 10:30:00"
+                          delivery_address:
+                            type: object
+                          payment_method:
+                            type: string
+                            example: "card"
+                          tracking_number:
+                            type: string
+                            example: "TRK123456789"
+                      order_items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            product_id:
+                              type: integer
+                              example: 456
+                            product_name:
+                              type: string
+                              example: "Brake Pads"
+                            quantity:
+                              type: integer
+                              example: 2
+                            unit_price:
+                              type: string
+                              example: "99.99"
+                            total_price:
+                              type: string
+                              example: "199.98"
+        '404':
+          description: Order not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Order not found"
+                  errors:
+                    type: object
+
+  /re_order:
+    post:
+      tags:
+        - Order Management
+      summary: Reorder Products
+      description: Add all products from a previous order to the current cart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - order_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                order_id:
+                  type: integer
+                  description: Order ID to reorder from
+                  example: 123
+      responses:
+        '200':
+          description: Products added to cart successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: ["0", "1"]
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Products added to cart successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      cart_count:
+                        type: integer
+                        example: 5
+                      added_items:
+                        type: integer
+                        example: 3
+                      unavailable_items:
+                        type: array
+                        items:
+                          type: string
+                        example: ["Product XYZ is no longer available"]
+        '404':
+          description: Order not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Order not found"
+                  errors:
+                    type: object
+
+  /cancel_order:
+    post:
+      tags:
+        - Order Management
+      summary: Cancel Order
+      description: Cancel an existing order if cancellation is allowed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - order_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                order_id:
+                  type: integer
+                  description: Order ID to cancel
+                  example: 123
+                cancellation_reason:
+                  type: string
+                  description: Reason for cancellation
+                  example: "Changed my mind"
+      responses:
+        '200':
+          description: Order cancellation response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: ["0", "1"]
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Order cancelled successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      refund_amount:
+                        type: string
+                        example: "299.98"
+                      refund_method:
+                        type: string
+                        example: "Original payment method"
+                      processing_time:
+                        type: string
+                        example: "3-5 business days"
+        '400':
+          description: Order cannot be cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Order cannot be cancelled as it's already shipped"
+                  errors:
+                    type: object
+
+  /refund_request:
+    post:
+      tags:
+        - Order Management
+      summary: Request Refund
+      description: Submit a refund request for a delivered order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - order_id
+                - reason
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                order_id:
+                  type: integer
+                  description: Order ID to request refund for
+                  example: 123
+                reason:
+                  type: string
+                  description: Reason for refund request
+                  example: "Product damaged on arrival"
+                description:
+                  type: string
+                  description: Detailed description of the issue
+                  example: "The brake pads arrived with visible cracks"
+                images:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                  description: Supporting images for the refund request
+      responses:
+        '200':
+          description: Refund request submitted successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Refund request submitted successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      request_id:
+                        type: integer
+                        example: 456
+                      estimated_processing_time:
+                        type: string
+                        example: "5-7 business days"
+        '400':
+          description: Invalid refund request
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "0"
+                  message:
+                    type: string
+                    example: "Refund period has expired or order is not eligible"
+                  errors:
+                    type: object
+
+  /booking_count:
+    post:
+      tags:
+        - Order Management
+      summary: Get Booking Count
+      description: Get count of orders/bookings by status for dashboard
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+      responses:
+        '200':
+          description: Booking counts retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Booking counts retrieved successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      pending_orders:
+                        type: integer
+                        example: 3
+                      confirmed_orders:
+                        type: integer
+                        example: 7
+                      delivered_orders:
+                        type: integer
+                        example: 15
+                      cancelled_orders:
+                        type: integer
+                        example: 2
+                      total_orders:
+                        type: integer
+                        example: 27
+
+  /update_activity:
+    post:
+      tags:
+        - Order Management
+      summary: Update Order Activity
+      description: Update activity status or tracking information for an order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - access_token
+                - order_id
+              properties:
+                access_token:
+                  type: string
+                  description: User access token for authentication
+                  example: "abc123token"
+                order_id:
+                  type: integer
+                  description: Order ID to update activity for
+                  example: 123
+                activity_type:
+                  type: string
+                  description: Type of activity update
+                  example: "tracking_update"
+                activity_data:
+                  type: object
+                  description: Additional activity data
+                  properties:
+                    location:
+                      type: string
+                      example: "Dubai Warehouse"
+                    status:
+                      type: string
+                      example: "Out for delivery"
+                    timestamp:
+                      type: string
+                      example: "2025-01-16 09:30:00"
+      responses:
+        '200':
+          description: Order activity updated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "1"
+                  message:
+                    type: string
+                    example: "Order activity updated successfully"
+                  errors:
+                    type: object
+                  oData:
+                    type: object
+                    properties:
+                      updated:
+                        type: boolean
+                        example: true
+
+tags:
+  - name: Authentication
+    description: User authentication and account management endpoints
+  - name: Home & General
+    description: Home page functionality, promotions, search, and brand listings
+  - name: User Profile & Management
+    description: User profile management, preferences, and user interactions
+  - name: Products
+    description: Product listing, filtering, details
+  - name: Product Cart Management
+    description: Shopping cart operations including add, update, delete, checkout, and coupon management
+  - name: Order Management
+    description: Order lifecycle management including creation, tracking, cancellation, and refunds

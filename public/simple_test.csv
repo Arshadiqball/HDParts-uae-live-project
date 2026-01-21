@@ -1,0 +1,2 @@
+product_name,category_names,brand_name,product_desc_full,regular_price,sale_price,stock_quantity,product_code,weight,length,width,height,shipment_and_policies,extra_info_title,extra_info,specifications,product_details,active,new_arrival,bar_code
+Test Product,Test Category,Samsung,This is a test product,100.00,90.00,50,TEST001,200,15,8,1,Free shipping,Features,High quality,Color:Black,Brand:Samsung,1,1,1234567890

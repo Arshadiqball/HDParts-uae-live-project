@@ -1,0 +1,3 @@
+product_name*,category_ids*,brand_id,product_desc_full,product_full_descr,variant_name,attribute_ids*,attribute_values*,regular_price*,sale_price*,stock_quantity*,product_code,weight,length,width,height,shipment_and_policies,extra_info_title,extra_info,specifications,product_details,active,new_arrival,bar_code
+Test Variant Product,2,2,Test description,Test full description,Variant 1,1,1,25.00,20.00,50,TEST001,150,30,25,2,Free shipping,Material,Cotton,Color:Black,Brand:Test,1,1,TEST001
+Test Variant Product,2,2,Test description,Test full description,Variant 2,1,2,25.00,20.00,30,TEST002,150,30,25,2,Free shipping,Material,Cotton,Color:Blue,Brand:Test,1,1,TEST002

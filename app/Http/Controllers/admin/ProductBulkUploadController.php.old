@@ -1,0 +1,2910 @@
+<?php
+
+namespace App\Http\Controllers\admin;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Http\Request;
+use App\Models\ProductModel;
+use App\Models\Categories;
+use App\Models\Brands;
+use App\Models\VendorModel;
+use App\Models\ProductAttribute;
+use App\Models\ProductDetail;
+use Validator;
+use DB;
+use Maatwebsite\Excel\Facades\Excel;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Log;
+use ZipArchive;
+use Illuminate\Support\Facades\File;
+use App\Traits\StoreImageTrait;
+
+class ProductBulkUploadController extends Controller
+{
+    use StoreImageTrait;
+    /**
+     * Display bulk upload page
+     */
+    public function index()
+    {
+        if(!GetUserPermissions('products_add')){
+            return redirect()->to('admin/dashboard');
+        }
+
+        $page_heading = "Bulk Product Upload";
+
+        // Get available categories for user reference with hierarchy
+        $categories = Categories::where('deleted', 0)
+                               ->where('active', 1)
+                               ->orderBy('name')
+                               ->get(['id', 'name', 'parent_id']);
+
+        // Organize categories into hierarchy
+        $categoryHierarchy = $this->buildCategoryHierarchy($categories);
+
+        // Get available brands
+        $brands = Brands::where(['deleted' => 0, 'active' => 1])
+                       ->orderBy('name')
+                       ->get(['id', 'name']);
+
+        // Get brand count for display
+        $brandCount = $brands->count();
+
+        // Get attributes with their values for variant products
+        try {
+            $attributesData = DB::table('product_attribute')
+                ->join('product_attribute_values', 'product_attribute_values.attribute_id', '=', 'product_attribute.attribute_id')
+                ->where([
+                    'product_attribute.attribute_status' => 1,
+                    'product_attribute.is_deleted' => 0,
+                    'product_attribute_values.is_deleted' => 0
+                ])
+                ->select(
+                    'product_attribute.attribute_id',
+                    'product_attribute.attribute_name',
+                    'product_attribute_values.attribute_values_id',
+                    'product_attribute_values.attribute_values as attribute_value'
+                )
+                ->orderBy('product_attribute.attribute_id')
+                ->orderBy('product_attribute_values.attribute_values_id')
+                ->get();
+        } catch (\Exception $e) {
+            \Log::error('Bulk Upload - Error fetching attributes: ' . $e->getMessage());
+            $attributesData = collect([]);
+        }
+
+        // Group attributes by attribute_id
+        $attributes = [];
+        foreach ($attributesData as $attr) {
+            if (!isset($attributes[$attr->attribute_id])) {
+                $attributes[$attr->attribute_id] = [
+                    'name' => $attr->attribute_name,
+                    'values' => []
+                ];
+            }
+            $attributes[$attr->attribute_id]['values'][] = [
+                'id' => $attr->attribute_values_id,
+                'value' => $attr->attribute_value
+            ];
+        }
+
+
+        return view('admin.product.bulk_upload', compact('page_heading', 'categories', 'categoryHierarchy', 'brands', 'brandCount', 'attributes'));
+    }
+
+
+
+    /**
+     * Download mixed template (both single and variant products in one file)
+     */
+    public function downloadMixedTemplate()
+    {
+        $spreadsheet = new Spreadsheet();
+        $sheet = $spreadsheet->getActiveSheet();
+
+        // Get available brands for dropdown
+        $brands = Brands::where(['deleted' => 0, 'active' => 1])
+                       ->orderBy('name')
+                       ->get(['id', 'name']);
+
+        // Get available categories for dropdown
+        $categories = Categories::where('deleted', 0)
+                               ->where('active', 1)
+                               ->orderBy('name')
+                               ->get(['id', 'name']);
+
+        // Get attributes with their values for variant products dropdown
+        try {
+            $attributesData = DB::table('product_attribute')
+                ->join('product_attribute_values', 'product_attribute_values.attribute_id', '=', 'product_attribute.attribute_id')
+                ->where([
+                    'product_attribute.attribute_status' => 1,
+                    'product_attribute.is_deleted' => 0,
+                    'product_attribute_values.is_deleted' => 0
+                ])
+                ->select(
+                    'product_attribute.attribute_id',
+                    'product_attribute.attribute_name',
+                    'product_attribute_values.attribute_values_id',
+                    'product_attribute_values.attribute_values as attribute_value'
+                )
+                ->orderBy('product_attribute.attribute_id')
+                ->orderBy('product_attribute_values.attribute_values_id')
+                ->get();
+        } catch (\Exception $e) {
+            \Log::error('Mixed Template - Error fetching attributes: ' . $e->getMessage());
+            $attributesData = collect([]);
+        }
+
+        // Get additional data for new fields
+        $brandModels = DB::table('brand_models')->where('deleted', 0)->orderBy('model_name')->get(['model_id as id', 'model_name as name', 'brand_id']);
+        $modelOptions = DB::table('model_options')->where('deleted', 0)->orderBy('option_name')->get(['option_id as id', 'option_name as name', 'model_id']);
+        $productConditions = DB::table('product_conditions')->where('deleted', 0)->where('active', 1)->orderBy('name')->get(['id', 'name']);
+        $productProviders = DB::table('product_providers')->where('deleted', 0)->where('active', 1)->orderBy('name')->get(['id', 'name']);
+        $productOrigins = DB::table('product_origins')->where('deleted', 0)->where('active', 1)->orderBy('name')->get(['id', 'name']);
+        $productMeasurements = DB::table('product_measurements')->where('deleted', 0)->where('active', 1)->orderBy('name')->get(['id', 'name']);
+        $productPreorders = DB::table('product_preorders')->where('deleted', 0)->where('active', 1)->orderBy('name')->get(['id', 'name']);
+
+        // Set headers - VARIANT PRODUCTS ONLY (product_type = 2)
+        $headers = [
+            'A1' => 'product_name*',
+            'B1' => 'parent_category_id*',
+            'C1' => 'subcategory_id*',
+            'D1' => 'child_category_id',
+            'E1' => 'brand_id',
+            'F1' => 'brand_model_id',
+            'G1' => 'model_option_ids',
+            'H1' => 'product_part_number',
+            'I1' => 'minimum_order_quantity',
+            'J1' => 'is_wholesale',
+            'K1' => 'wholesale_quantity',
+            'L1' => 'wholesale_discount_percentage',
+            'M1' => 'product_condition_id',
+            'N1' => 'product_provider_id',
+            'O1' => 'product_origin_id',
+            'P1' => 'product_weight',
+            'Q1' => 'product_length',
+            'R1' => 'product_width',
+            'S1' => 'product_height',
+            'T1' => 'product_measurement_id',
+            'U1' => 'product_preorder_id',
+            'V1' => 'product_desc_full',
+            'W1' => 'product_desc_short',
+            'X1' => 'meta_title',
+            'Y1' => 'meta_keyword',
+            'Z1' => 'meta_description',
+            'AA1' => 'variant_name*',
+            'AB1' => 'attribute_names_reference',
+            'AC1' => 'attribute_ids*',
+            'AD1' => 'attribute_values_reference',
+            'AE1' => 'attribute_values*',
+            'AF1' => 'regular_price*',
+            'AG1' => 'sale_price*',
+            'AH1' => 'stock_quantity*',
+            'AI1' => 'sku',
+            'AJ1' => 'shipment_and_policies',
+            'AK1' => 'specifications',
+            'AL1' => 'product_details',
+            'AM1' => 'active',
+            'AN1' => 'new_arrival',
+            'AO1' => 'images'
+        ];
+
+        foreach ($headers as $cell => $value) {
+            $sheet->setCellValue($cell, $value);
+            $sheet->getStyle($cell)->getFont()->setBold(true);
+        }
+
+        // Dropdown Validations for all reference columns
+
+        // Parent Category dropdown (Column B)
+        if ($categories->where('parent_id', 0)->count() > 0) {
+            $parentCatOptions = [];
+            foreach ($categories->where('parent_id', 0) as $cat) {
+                $parentCatOptions[] = $cat->id . ' - ' . $cat->name;
+            }
+            $validation = $sheet->getCell('B2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(false)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Parent Category')->setPromptTitle('Select Parent Category')
+                ->setFormula1('"' . implode(',', $parentCatOptions) . '"');
+            $sheet->setDataValidation('B2:B1000', clone $validation);
+        }
+
+        // Subcategory dropdown (Column C) - Level 2 categories (children of parent categories)
+        $level2Categories = $categories->filter(function($cat) use ($categories) {
+            // Get categories that have a parent (parent_id != 0) and their parent is a root category (parent.parent_id = 0)
+            if ($cat->parent_id == 0) return false;
+            $parent = $categories->firstWhere('id', $cat->parent_id);
+            return $parent && $parent->parent_id == 0;
+        });
+
+        \Log::info('Bulk Upload Template - Subcategory Analysis', [
+            'total_categories' => $categories->count(),
+            'level2_count' => $level2Categories->count(),
+            'level2_ids' => $level2Categories->pluck('id')->toArray()
+        ]);
+
+        if ($level2Categories->count() > 0) {
+            $subCatOptions = [];
+            foreach ($level2Categories as $cat) {
+                $parent = $categories->firstWhere('id', $cat->parent_id);
+                $parentName = $parent ? $parent->name : 'Unknown';
+                // Format: "ID - Name (Parent: ParentName)" for better clarity
+                $subCatOptions[] = $cat->id . ' - ' . $cat->name . ' (Parent: ' . $parentName . ')';
+            }
+
+            \Log::info('Bulk Upload Template - Subcategory Options', [
+                'options' => $subCatOptions,
+                'formula_length' => strlen('"' . implode(',', $subCatOptions) . '"')
+            ]);
+
+            // Check if formula exceeds Excel's 255 character limit
+            $formula = '"' . implode(',', $subCatOptions) . '"';
+
+            if (strlen($formula) < 255) {
+                // Use direct formula if under limit
+                $validation = $sheet->getCell('C2')->getDataValidation();
+                $validation->setType(DataValidation::TYPE_LIST)
+                    ->setErrorStyle(DataValidation::STYLE_STOP)
+                    ->setAllowBlank(false)
+                    ->setShowInputMessage(true)
+                    ->setShowErrorMessage(true)
+                    ->setShowDropDown(true)
+                    ->setErrorTitle('Invalid Subcategory')
+                    ->setError('Please select a valid subcategory from the dropdown list.')
+                    ->setPromptTitle('Select Subcategory')
+                    ->setPrompt('Choose a subcategory from the dropdown list.')
+                    ->setFormula1($formula);
+
+                // Apply to range
+                for ($row = 2; $row <= 1000; $row++) {
+                    $sheet->getCell('C' . $row)->setDataValidation(clone $validation);
+                }
+
+                \Log::info('Bulk Upload Template - Subcategory Validation Applied', [
+                    'formula' => $formula,
+                    'validation_type' => 'direct'
+                ]);
+            } else {
+                // Use reference range if over limit - create hidden sheet with data
+                $refSheet = $spreadsheet->createSheet();
+                $refSheet->setTitle('SubcategoryRef');
+
+                foreach ($subCatOptions as $index => $option) {
+                    $refSheet->setCellValue('A' . ($index + 1), $option);
+                }
+
+                $validation = $sheet->getCell('C2')->getDataValidation();
+                $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                    ->setAllowBlank(false)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                    ->setErrorTitle('Invalid Subcategory')->setPromptTitle('Select Subcategory')
+                    ->setFormula1('=SubcategoryRef!$A$1:$A$' . count($subCatOptions));
+                $sheet->setDataValidation('C2:C1000', clone $validation);
+            }
+        }
+
+        // Child Category dropdown (Column D) - Level 3 categories (children of subcategories)
+        $level3Categories = $categories->filter(function($cat) use ($categories) {
+            // Get categories that are at level 3 (their parent's parent is a root category)
+            if ($cat->parent_id == 0) return false;
+            $parent = $categories->firstWhere('id', $cat->parent_id);
+            if (!$parent || $parent->parent_id == 0) return false;
+            $grandparent = $categories->firstWhere('id', $parent->parent_id);
+            return $grandparent && $grandparent->parent_id == 0;
+        });
+
+        if ($level3Categories->count() > 0) {
+            $childCatOptions = [];
+            foreach ($level3Categories as $cat) {
+                $parent = $categories->firstWhere('id', $cat->parent_id);
+                $grandparent = $parent ? $categories->firstWhere('id', $parent->parent_id) : null;
+
+                $grandparentName = $grandparent ? $grandparent->name : 'Unknown';
+                $parentName = $parent ? $parent->name : 'Unknown';
+
+                // Format: "ID - Name (Path: Grandparent > Parent)" for better clarity
+                $childCatOptions[] = $cat->id . ' - ' . $cat->name . ' (Path: ' . $grandparentName . ' > ' . $parentName . ')';
+            }
+
+            // Check if formula exceeds Excel's 255 character limit
+            $formula = '"' . implode(',', $childCatOptions) . '"';
+
+            if (strlen($formula) < 255) {
+                // Use direct formula if under limit
+                $validation = $sheet->getCell('D2')->getDataValidation();
+                $validation->setType(DataValidation::TYPE_LIST)
+                    ->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                    ->setAllowBlank(true)
+                    ->setShowInputMessage(true)
+                    ->setShowErrorMessage(true)
+                    ->setShowDropDown(true)
+                    ->setErrorTitle('Invalid Child Category')
+                    ->setError('Please select a valid child category from the dropdown list.')
+                    ->setPromptTitle('Select Child Category')
+                    ->setPrompt('Choose a child category from the dropdown list (optional).')
+                    ->setFormula1($formula);
+
+                // Apply to range
+                for ($row = 2; $row <= 1000; $row++) {
+                    $sheet->getCell('D' . $row)->setDataValidation(clone $validation);
+                }
+
+                \Log::info('Bulk Upload Template - Child Category Validation Applied', [
+                    'formula' => $formula,
+                    'validation_type' => 'direct'
+                ]);
+            } else {
+                // Use reference range if over limit - create hidden sheet with data
+                $refSheet = $spreadsheet->createSheet();
+                $refSheet->setTitle('ChildCategoryRef');
+
+                foreach ($childCatOptions as $index => $option) {
+                    $refSheet->setCellValue('A' . ($index + 1), $option);
+                }
+
+                $validation = $sheet->getCell('D2')->getDataValidation();
+                $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                    ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                    ->setErrorTitle('Invalid Child Category')->setPromptTitle('Select Child Category')
+                    ->setFormula1('=ChildCategoryRef!$A$1:$A$' . count($childCatOptions));
+                $sheet->setDataValidation('D2:D1000', clone $validation);
+            }
+        }
+
+        // Brand ID dropdown (Column E) - Direct selection
+        if ($brands->count() > 0) {
+            $brandOptions = [];
+            foreach ($brands as $brand) {
+                $brandOptions[] = $brand->id . ' - ' . $brand->name;
+            }
+            $validation = $sheet->getCell('E2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Brand')->setPromptTitle('Select Brand')
+                ->setFormula1('"' . implode(',', $brandOptions) . '"');
+            $sheet->setDataValidation('E2:E1000', clone $validation);
+        }
+
+        // Brand Model ID dropdown (Column F) - Direct selection
+        if ($brandModels->count() > 0) {
+            $brandModelOptions = [];
+            foreach ($brandModels as $model) {
+                $brandModelOptions[] = $model->id . ' - ' . $model->name;
+            }
+            $validation = $sheet->getCell('F2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Brand Model')->setPromptTitle('Select Brand Model')
+                ->setFormula1('"' . implode(',', $brandModelOptions) . '"');
+            $sheet->setDataValidation('F2:F1000', clone $validation);
+        }
+
+        // Model Option IDs dropdown (Column G) - Direct selection
+        if ($modelOptions->count() > 0) {
+            $modelOptionsList = [];
+            foreach ($modelOptions as $option) {
+                $modelOptionsList[] = $option->id . ' - ' . $option->name;
+            }
+            $validation = $sheet->getCell('G2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Model Option')->setPromptTitle('Select Model Options (comma-separated IDs)')
+                ->setFormula1('"' . implode(',', $modelOptionsList) . '"');
+            $sheet->setDataValidation('G2:G1000', clone $validation);
+        }
+
+        // Wholesale dropdown (Column J)
+        $validation = $sheet->getCell('J2')->getDataValidation();
+        $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+            ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+            ->setErrorTitle('Invalid Wholesale')->setPromptTitle('Is Wholesale?')
+            ->setFormula1('"0,1"');
+        $sheet->setDataValidation('J2:J1000', clone $validation);
+
+        // Product Conditions dropdown (Column M) - Direct ID selection
+        if ($productConditions->count() > 0) {
+            $condOptions = [];
+            foreach ($productConditions as $cond) {
+                $condOptions[] = $cond->id . ' - ' . $cond->name;
+            }
+            $validation = $sheet->getCell('M2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Condition')->setPromptTitle('Select Product Condition')
+                ->setFormula1('"' . implode(',', $condOptions) . '"');
+            $sheet->setDataValidation('M2:M1000', clone $validation);
+        }
+
+        // Product Providers dropdown (Column N) - Direct ID selection
+        if ($productProviders->count() > 0) {
+            $provOptions = [];
+            foreach ($productProviders as $prov) {
+                $provOptions[] = $prov->id . ' - ' . $prov->name;
+            }
+            $validation = $sheet->getCell('N2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Provider')->setPromptTitle('Select Product Provider')
+                ->setFormula1('"' . implode(',', $provOptions) . '"');
+            $sheet->setDataValidation('N2:N1000', clone $validation);
+        }
+
+        // Product Origins dropdown (Column O) - Direct ID selection
+        if ($productOrigins->count() > 0) {
+            $origOptions = [];
+            foreach ($productOrigins as $orig) {
+                $origOptions[] = $orig->id . ' - ' . $orig->name;
+            }
+            $validation = $sheet->getCell('O2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Origin')->setPromptTitle('Select Product Origin')
+                ->setFormula1('"' . implode(',', $origOptions) . '"');
+            $sheet->setDataValidation('O2:O1000', clone $validation);
+        }
+
+        // Product Measurement ID dropdown (Column T) - Direct selection
+        if ($productMeasurements->count() > 0) {
+            $measOptions = [];
+            foreach ($productMeasurements as $meas) {
+                $measOptions[] = $meas->id . ' - ' . $meas->name;
+            }
+            $validation = $sheet->getCell('T2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Measurement')->setPromptTitle('Select Product Measurement')
+                ->setFormula1('"' . implode(',', $measOptions) . '"');
+            $sheet->setDataValidation('T2:T1000', clone $validation);
+        }
+
+        // Product Preorder ID dropdown (Column U) - Direct selection
+        if ($productPreorders->count() > 0) {
+            $preOptions = [];
+            foreach ($productPreorders as $pre) {
+                $preOptions[] = $pre->id . ' - ' . $pre->name;
+            }
+            $validation = $sheet->getCell('U2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Preorder')->setPromptTitle('Select Product Preorder')
+                ->setFormula1('"' . implode(',', $preOptions) . '"');
+            $sheet->setDataValidation('U2:U1000', clone $validation);
+        }
+
+        // Attribute names reference dropdown (Column AB)
+        if ($attributesData->count() > 0) {
+            $uniqueAttributes = $attributesData->groupBy('attribute_id')->map(function ($group) {
+                return $group->first();
+            });
+            $attributeNamesOptions = [];
+            foreach ($uniqueAttributes as $attr) {
+                $attributeNamesOptions[] = $attr->attribute_id . ' - ' . $attr->attribute_name;
+            }
+            $validation = $sheet->getCell('AB2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Attribute')->setPromptTitle('Select Attribute (Reference)')
+                ->setFormula1('"' . implode(',', $attributeNamesOptions) . '"');
+            $sheet->setDataValidation('AB2:AB1000', clone $validation);
+        }
+
+        // Attribute values reference dropdown (Column AD)
+        if ($attributesData->count() > 0) {
+            $attributeValuesOptions = [];
+            foreach ($attributesData as $attrData) {
+                $attributeValuesOptions[] = $attrData->attribute_values_id . ' - ' . $attrData->attribute_name . ': ' . $attrData->attribute_value;
+            }
+            $validation = $sheet->getCell('AD2')->getDataValidation();
+            $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+                ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+                ->setErrorTitle('Invalid Attribute Value')->setPromptTitle('Select Attribute Value (Reference)')
+                ->setFormula1('"' . implode(',', $attributeValuesOptions) . '"');
+            $sheet->setDataValidation('AD2:AD1000', clone $validation);
+        }
+
+        // Active status dropdown (Column AM)
+        $validation = $sheet->getCell('AM2')->getDataValidation();
+        $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+            ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+            ->setErrorTitle('Invalid Status')->setPromptTitle('Active Status')
+            ->setFormula1('"0,1"');
+        $sheet->setDataValidation('AM2:AM1000', clone $validation);
+
+        // New Arrival dropdown (Column AN)
+        $validation = $sheet->getCell('AN2')->getDataValidation();
+        $validation->setType(DataValidation::TYPE_LIST)->setErrorStyle(DataValidation::STYLE_INFORMATION)
+            ->setAllowBlank(true)->setShowInputMessage(true)->setShowErrorMessage(true)->setShowDropDown(true)
+            ->setErrorTitle('Invalid New Arrival')->setPromptTitle('New Arrival')
+            ->setFormula1('"0,1"');
+        $sheet->setDataValidation('AN2:AN1000', clone $validation);
+
+        // Auto-size columns (A to AO)
+        foreach (array_merge(range('A', 'Z'), ['AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AJ', 'AK', 'AL', 'AM', 'AN', 'AO']) as $col) {
+            $sheet->getColumnDimension($col)->setAutoSize(true);
+        }
+
+        // Add sample data - VARIANT PRODUCTS ONLY
+        $parentCat = $categories->where('parent_id', 0)->first();
+
+        // Get a level 2 category (subcategory) for sample
+        $subCat = $level2Categories->first();
+        $subCatDisplay = '';
+        if ($subCat) {
+            $parent = $categories->firstWhere('id', $subCat->parent_id);
+            $parentName = $parent ? $parent->name : 'Unknown';
+            // Use consistent format: "ID - Name (Parent: ParentName)"
+            $subCatDisplay = $subCat->id . ' - ' . $subCat->name . ' (Parent: ' . $parentName . ')';
+        }
+
+        // Get a level 3 category (child) for sample
+        $childCat = $level3Categories->first();
+        $childCatDisplay = '';
+        if ($childCat) {
+            $parent = $categories->firstWhere('id', $childCat->parent_id);
+            $grandparent = $parent ? $categories->firstWhere('id', $parent->parent_id) : null;
+            $grandparentName = $grandparent ? $grandparent->name : 'Unknown';
+            $parentName = $parent ? $parent->name : 'Unknown';
+            // Use consistent format: "ID - Name (Path: Grandparent > Parent)"
+            $childCatDisplay = $childCat->id . ' - ' . $childCat->name . ' (Path: ' . $grandparentName . ' > ' . $parentName . ')';
+        }
+
+        $brand = $brands->first();
+        $brandModel = $brandModels->first();
+
+        $sampleData = [
+            // Variant 1: Front Brake Pads
+            'A2' => 'Professional Brake Pad Set',
+            'B2' => $parentCat ? ($parentCat->id . ' - ' . $parentCat->name) : '',
+            'C2' => $subCatDisplay,
+            'D2' => $childCatDisplay,
+            'E2' => $brand ? $brand->id . ' - ' . $brand->name : '',
+            'F2' => $brandModel ? $brandModel->id . ' - ' . $brandModel->name : '',
+            'G2' => '',
+            'H2' => 'BR-FNT-001',
+            'I2' => '1',
+            'J2' => '0',
+            'K2' => '',
+            'L2' => '',
+            'M2' => $productConditions->first() ? $productConditions->first()->id . ' - ' . $productConditions->first()->name : '',
+            'N2' => $productProviders->first() ? $productProviders->first()->id . ' - ' . $productProviders->first()->name : '',
+            'O2' => $productOrigins->first() ? $productOrigins->first()->id . ' - ' . $productOrigins->first()->name : '',
+            'P2' => '0.5',
+            'Q2' => '30',
+            'R2' => '20',
+            'S2' => '5',
+            'T2' => $productMeasurements->first() ? $productMeasurements->first()->id . ' - ' . $productMeasurements->first()->name : '',
+            'U2' => $productPreorders->first() ? $productPreorders->first()->id . ' - ' . $productPreorders->first()->name : '',
+            'V2' => 'High-performance ceramic brake pads',
+            'W2' => 'Premium quality pads',
+            'X2' => '',
+            'Y2' => '',
+            'Z2' => '',
+            'AA2' => 'Front Pads',
+            'AB2' => '2 - Position',
+            'AC2' => '2,1',
+            'AD2' => '2 - Position: Front',
+            'AE2' => '2,1',
+            'AF2' => '45.99',
+            'AG2' => '39.99',
+            'AH2' => '50',
+            'AI2' => 'SKU-FRONT-001',
+            'AJ2' => 'Free shipping',
+            'AK2' => 'Material:Ceramic|Type:Front',
+            'AL2' => 'Premium Quality|OEM Compatible',
+            'AM2' => '1',
+            'AN2' => '1',
+            'AO2' => 'front.jpg',
+
+            // Variant 2: Rear Pads (same product name)
+            'A3' => 'Professional Brake Pad Set',
+            'B3' => $parentCat ? ($parentCat->id . ' - ' . $parentCat->name) : '',
+            'C3' => $subCatDisplay,
+            'D3' => $childCatDisplay,
+            'E3' => $brand ? $brand->id . ' - ' . $brand->name : '',
+            'F3' => $brandModel ? $brandModel->id . ' - ' . $brandModel->name : '',
+            'G3' => '',
+            'H3' => 'BR-FNT-001',
+            'I3' => '1',
+            'J3' => '0',
+            'K3' => '',
+            'L3' => '',
+            'M3' => $productConditions->first() ? $productConditions->first()->id . ' - ' . $productConditions->first()->name : '',
+            'N3' => $productProviders->first() ? $productProviders->first()->id . ' - ' . $productProviders->first()->name : '',
+            'O3' => $productOrigins->first() ? $productOrigins->first()->id . ' - ' . $productOrigins->first()->name : '',
+            'P3' => '0.5',
+            'Q3' => '25',
+            'R3' => '20',
+            'S3' => '5',
+            'T3' => $productMeasurements->first() ? $productMeasurements->first()->id . ' - ' . $productMeasurements->first()->name : '',
+            'U3' => $productPreorders->first() ? $productPreorders->first()->id . ' - ' . $productPreorders->first()->name : '',
+            'V3' => 'High-performance ceramic brake pads',
+            'W3' => 'Premium quality pads',
+            'X3' => '',
+            'Y3' => '',
+            'Z3' => '',
+            'AA3' => 'Rear Pads',
+            'AB3' => '2 - Position',
+            'AC3' => '2,1',
+            'AD3' => '3 - Position: Rear',
+            'AE3' => '3,1',
+            'AF3' => '39.99',
+            'AG3' => '34.99',
+            'AH3' => '45',
+            'AI3' => 'SKU-REAR-001',
+            'AJ3' => 'Free shipping',
+            'AK3' => 'Material:Ceramic|Type:Rear',
+            'AL3' => 'Premium Quality|OEM Compatible',
+            'AM3' => '1',
+            'AN3' => '1',
+            'AO3' => 'rear.jpg'
+        ];
+
+        foreach ($sampleData as $cell => $value) {
+            $sheet->setCellValue($cell, $value);
+        }
+
+        // Add instructions sheet
+        $instructionsSheet = $spreadsheet->createSheet();
+        $instructionsSheet->setTitle('Instructions');
+
+        $instructions = [
+            'MIXED BULK PRODUCT UPLOAD INSTRUCTIONS',
+            '',
+            'This template allows you to upload both single and variant products in one file.',
+            '',
+            'IMPORTANT: Use the "is_variant" column to specify product type:',
+            '• is_variant = "no" or "0" → Single Product (use processSingleProducts)',
+            '• is_variant = "yes" or "1" → Variant Product (use processVariantProducts)',
+            '',
+            'Required Fields (marked with *):',
+            '- product_name: Name of the product',
+            '- parent_category_id: Select parent category from dropdown (Level 1 category)',
+            '- subcategory_id: Select subcategory from dropdown (Level 2 - child of parent)',
+            '- child_category_id: Select child category from dropdown (Level 3 - child of subcategory, optional)',
+            '- regular_price: Original price of the product',
+            '- sale_price: Selling price of the product',
+            '- stock_quantity: Available quantity',
+            '',
+            'Category Dropdown Format:',
+            '- Parent Category: "ID - Name" (e.g., "1 - Electronics")',
+            '- Subcategory: "ID - Name (Parent: ParentName)" (e.g., "5 - Laptops (Parent: Electronics)")',
+            '- Child Category: "ID - Name (Path: Grandparent > Parent)" (e.g., "15 - Gaming Laptops (Path: Electronics > Laptops)")',
+            '- IMPORTANT: Use ONLY the ID number from the dropdown (the number before the dash)',
+            '',
+            'For Single Products (is_variant = "no"):',
+            '- Leave variant_name, attribute_ids, attribute_values empty',
+            '- Each row creates one complete product',
+            '- Processed via processSingleProducts() → createSingleProduct()',
+            '',
+            'For Variant Products (is_variant = "yes"):',
+            '- Use same product_name for all variants of one product',
+            '- Fill variant_name, attribute_ids, attribute_values for each variant',
+            '- Use attribute_names_reference column to see available attribute names',
+            '- Use attribute_values_reference column to see available attribute values',
+            '- Each row represents one variant of the product',
+            '- Processed via processVariantProducts() → createVariantProduct()',
+            '',
+            'Example Usage:',
+            '',
+            'Single Product:',
+            'is_variant=no | product_name=Simple Brake Pads | ... (no variant fields)',
+            '',
+            'Variant Product (3 variants):',
+            'is_variant=yes | product_name=Premium Brake Set | variant_name=Front | attribute_ids=2,1 | attribute_values=2,1',
+            'is_variant=yes | product_name=Premium Brake Set | variant_name=Rear | attribute_ids=2,1 | attribute_values=3,1',
+            'is_variant=yes | product_name=Premium Brake Set | variant_name=Complete | attribute_ids=2,1 | attribute_values=7,4',
+            '',
+            'Optional Fields:',
+            '- brands: Select brand from dropdown (for reference only)',
+            '- brand_id: Brand ID (e.g., 1, 2, 3) - use this for upload processing',
+            '- attribute_names_reference: Select from dropdown to see available attribute names (for reference only)',
+            '- attribute_values_reference: Select from dropdown to see available attribute values (for reference only)',
+            '- product_desc_full: Full product description',
+            '- product_full_descr: Additional detailed description',
+            '- specifications: Pipe separated key:value pairs (Color:Red|Size:Large)',
+            '- active: 1 for active, 0 for inactive (default: 0)',
+            '- new_arrival: 1 for new arrival, 0 for regular',
+            '- images: Comma-separated image filenames from ZIP file',
+            '',
+            'Notes:',
+            '- The system will check the is_variant column for each row',
+            '- Rows with is_variant=no will be processed as single products',
+            '- Rows with is_variant=yes will be grouped by product_name and processed as variants',
+            '- You can mix both types in the same file',
+            '- Use attribute_names_reference to see available attributes: ID - AttributeName',
+            '- Use attribute_values_reference to see available values: ID - AttributeName: Value',
+            '- Copy only the ID numbers to attribute_ids column (e.g., "2,1")',
+            '- Copy only the ID numbers to attribute_values column (e.g., "2,1")',
+            '- Maximum 1000 products per upload',
+        ];
+
+        foreach ($instructions as $index => $instruction) {
+            $instructionsSheet->setCellValue('A' . ($index + 1), $instruction);
+            if ($index == 0) {
+                $instructionsSheet->getStyle('A' . ($index + 1))->getFont()->setBold(true)->setSize(14);
+            }
+        }
+
+        $instructionsSheet->getColumnDimension('A')->setWidth(100);
+
+        // Set main sheet as active
+        $spreadsheet->setActiveSheetIndex(0);
+
+        $writer = new Xlsx($spreadsheet);
+        $fileName = 'mixed_bulk_upload_template_' . date('Y-m-d_H-i-s') . '.xlsx';
+
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment;filename="' . $fileName . '"');
+        header('Cache-Control: max-age=0');
+
+        $writer->save('php://output');
+        exit;
+    }
+
+    /**
+     * Process bulk upload
+     */
+    public function upload(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'bulk_file' => 'required|file|max:10240', // 10MB max
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => 0,
+                'message' => 'Please select a file. Maximum size: 10MB.',
+                'errors' => $validator->errors()
+            ]);
+        }
+
+        // Additional file type validation
+        $file = $request->file('bulk_file');
+        $allowedMimeTypes = [
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // .xlsx
+            'application/vnd.ms-excel', // .xls
+            'text/csv', // .csv
+            'text/plain', // .csv (some systems)
+            'application/csv', // .csv (alternative)
+            'application/excel', // .xls (alternative)
+        ];
+
+        $allowedExtensions = ['xlsx', 'xls', 'csv'];
+        $fileExtension = strtolower($file->getClientOriginalExtension());
+        $fileMimeType = $file->getMimeType();
+
+        if (!in_array($fileMimeType, $allowedMimeTypes) && !in_array($fileExtension, $allowedExtensions)) {
+            return response()->json([
+                'status' => 0,
+                'message' => 'Invalid file format. Please upload Excel (.xlsx, .xls) or CSV file. Detected: ' . $fileMimeType . ' (.' . $fileExtension . ')'
+            ]);
+        }
+
+        try {
+            $file = $request->file('bulk_file');
+            $data = Excel::toArray([], $file);
+
+            Log::info('Excel file data structure:', [
+                'sheet_count' => count($data),
+                'first_sheet_rows' => isset($data[0]) ? count($data[0]) : 0,
+                'second_sheet_rows' => isset($data[1]) ? count($data[1]) : 0,
+                'first_sheet_preview' => isset($data[0]) ? array_slice($data[0], 0, 3) : []
+            ]);
+
+            if (empty($data[0])) {
+                return response()->json([
+                    'status' => 0,
+                    'message' => 'File is empty or invalid format.'
+                ]);
+            }
+
+            $rows = $data[0];
+            $headers = array_shift($rows); // Remove header row
+
+            // Debug: Log received headers and first few rows
+            Log::info('Processing data:', [
+                'headers' => $headers,
+                'total_rows' => count($rows),
+                'first_few_rows' => array_slice($rows, 0, 3)
+            ]);
+
+            // Validate headers - Remove * from required headers for comparison
+            $requiredHeaders = ['product_name', 'category_ids', 'regular_price', 'sale_price', 'stock_quantity'];
+            $missingHeaders = [];
+
+            foreach ($requiredHeaders as $required) {
+                $found = false;
+                foreach ($headers as $header) {
+                    if (str_replace('*', '', $header) === $required) {
+                        $found = true;
+                        break;
+                    }
+                }
+                if (!$found) {
+                    $missingHeaders[] = $required;
+                }
+            }
+
+            if (!empty($missingHeaders)) {
+                return response()->json([
+                    'status' => 0,
+                    'message' => 'Missing required headers: ' . implode(', ', $missingHeaders)
+                ]);
+            }
+
+            // Process rows
+            $results = $this->processRows($rows, $headers);
+
+            return response()->json([
+                'status' => 1,
+                'message' => "Bulk upload completed. {$results['success']} products imported successfully, {$results['failed']} failed.",
+                'results' => $results
+            ]);
+
+        } catch (\Exception $e) {
+            Log::error('Bulk upload error: ' . $e->getMessage());
+            return response()->json([
+                'status' => 0,
+                'message' => 'Error processing file: ' . $e->getMessage()
+            ]);
+        }
+    }
+
+    /**
+     * Process bulk upload with images (ZIP + Excel)
+     * Handles both single and variant products with image mapping
+     */
+    public function uploadWithImages(Request $request)
+    {
+        $uploadId = 'BULK_IMG_' . time() . '_' . uniqid();
+
+        Log::info("=== BULK UPLOAD WITH IMAGES STARTED ===", [
+            'upload_id' => $uploadId,
+            'user_id' => auth()->id(),
+            'timestamp' => now(),
+            'has_excel' => $request->hasFile('bulk_file'),
+            'has_zip' => $request->hasFile('images_zip')
+        ]);
+
+        $validator = Validator::make($request->all(), [
+            'bulk_file' => 'required|file|max:10240', // 10MB max for Excel
+            'images_zip' => 'nullable|file|mimes:zip|max:102400', // 100MB max for ZIP
+        ]);
+
+        if ($validator->fails()) {
+            Log::error("[$uploadId] Validation failed", [
+                'errors' => $validator->errors()->toArray()
+            ]);
+            return response()->json([
+                'status' => 0,
+                'message' => 'Validation failed. Excel max: 10MB, ZIP max: 100MB.',
+                'errors' => $validator->errors()
+            ]);
+        }
+
+        try {
+            // Initialize variables
+            $extractedImages = [];
+            $tempPath = null;
+
+            // Process ZIP file if provided
+            if ($request->hasFile('images_zip')) {
+                $zipFile = $request->file('images_zip');
+                $zipOriginalName = $zipFile->getClientOriginalName();
+                $zipSize = $zipFile->getSize();
+                $tempPath = storage_path('app/temp/bulk_' . time() . '_' . uniqid());
+
+                Log::info("[$uploadId] Processing ZIP file", [
+                    'zip_name' => $zipOriginalName,
+                    'zip_size' => $zipSize,
+                    'temp_path' => $tempPath
+                ]);
+
+                // Create temp directory
+                if (!File::exists($tempPath)) {
+                    File::makeDirectory($tempPath, 0755, true);
+                    Log::info("[$uploadId] Created temp directory: $tempPath");
+                }
+
+                // Extract ZIP
+                $zip = new ZipArchive;
+                $zipOpenResult = $zip->open($zipFile->getRealPath());
+
+                if ($zipOpenResult === TRUE) {
+                    $extractResult = $zip->extractTo($tempPath);
+                    $zip->close();
+
+                    Log::info("[$uploadId] ZIP extraction completed", [
+                        'extract_result' => $extractResult,
+                        'temp_path' => $tempPath
+                    ]);
+
+                    // Get all extracted images
+                    $extractedImages = $this->getExtractedImages($tempPath, $uploadId);
+
+                    Log::info("[$uploadId] Images extracted from ZIP", [
+                        'total_images' => count($extractedImages),
+                        'image_list' => array_keys($extractedImages),
+                        'zip_name' => $zipOriginalName
+                    ]);
+                } else {
+                    Log::error("[$uploadId] Failed to extract ZIP file", [
+                        'zip_error_code' => $zipOpenResult,
+                        'zip_name' => $zipOriginalName,
+                        'zip_path' => $zipFile->getRealPath()
+                    ]);
+                    throw new \Exception("Failed to extract ZIP file. Error code: $zipOpenResult");
+                }
+            } else {
+                Log::info("[$uploadId] No ZIP file provided - proceeding with Excel only");
+            }
+
+            // Process Excel file
+            $file = $request->file('bulk_file');
+            $excelOriginalName = $file->getClientOriginalName();
+            $excelSize = $file->getSize();
+
+            Log::info("[$uploadId] Processing Excel file", [
+                'excel_name' => $excelOriginalName,
+                'excel_size' => $excelSize,
+                'excel_mime' => $file->getMimeType()
+            ]);
+
+            $data = Excel::toArray([], $file);
+
+            if (empty($data[0])) {
+                Log::error("[$uploadId] Excel file is empty or invalid", [
+                    'excel_name' => $excelOriginalName,
+                    'data_structure' => $data
+                ]);
+                throw new \Exception('Excel file is empty or invalid format.');
+            }
+
+            $rows = $data[0];
+            $headers = array_shift($rows);
+            $totalRows = count($rows);
+
+            Log::info("[$uploadId] Excel file parsed successfully", [
+                'total_rows' => $totalRows,
+                'headers' => $headers,
+                'first_few_rows' => array_slice($rows, 0, 3)
+            ]);
+
+            // Use the new mixed processing logic that checks for is_variant column
+            $headerMap = array_flip($headers);
+            $hasIsVariantColumn = isset($headerMap['is_variant*']) || isset($headerMap['is_variant']);
+
+            if ($hasIsVariantColumn) {
+                Log::info("[$uploadId] Using explicit is_variant column for processing decision");
+                $results = $this->processMixedProductsWithImages($rows, $headers, $extractedImages, $uploadId);
+            } else {
+                // Fall back to automatic detection for backward compatibility
+                $hasVariants = $this->detectVariantProducts($rows, $headers);
+
+                Log::info("[$uploadId] Product type detection completed", [
+                    'has_variants' => $hasVariants,
+                    'total_rows' => $totalRows,
+                    'processing_mode' => $hasVariants ? 'variant_products' : 'single_products'
+                ]);
+
+                // Process with image mapping
+                if ($hasVariants) {
+                    Log::info("[$uploadId] Starting variant products processing with images");
+                    $results = $this->processVariantProductsWithImages($rows, $headers, $extractedImages, $uploadId);
+                } else {
+                    Log::info("[$uploadId] Starting single products processing with images");
+                    $results = $this->processSingleProductsWithImages($rows, $headers, $extractedImages, $uploadId);
+                }
+            }
+
+            // Clean up temp directory
+            if ($tempPath && File::exists($tempPath)) {
+                File::deleteDirectory($tempPath);
+                Log::info("[$uploadId] Cleaned up temp directory: $tempPath");
+            }
+
+            Log::info("=== BULK UPLOAD WITH IMAGES COMPLETED ===", [
+                'upload_id' => $uploadId,
+                'success_count' => $results['success'],
+                'failed_count' => $results['failed'],
+                'total_errors' => count($results['errors'] ?? []),
+                'total_image_errors' => count($results['image_errors'] ?? []),
+                'processing_time' => 'completed'
+            ]);
+
+            return response()->json([
+                'status' => 1,
+                'message' => "Bulk upload completed. {$results['success']} products imported, {$results['failed']} failed.",
+                'results' => $results
+            ]);
+
+        } catch (\Exception $e) {
+            // Clean up on error
+            if (isset($tempPath) && File::exists($tempPath)) {
+                File::deleteDirectory($tempPath);
+                Log::info("[$uploadId] Cleaned up temp directory after error: $tempPath");
+            }
+
+            Log::error("=== BULK UPLOAD WITH IMAGES FAILED ===", [
+                'upload_id' => $uploadId,
+                'error_message' => $e->getMessage(),
+                'error_file' => $e->getFile(),
+                'error_line' => $e->getLine(),
+                'stack_trace' => $e->getTraceAsString()
+            ]);
+
+            return response()->json([
+                'status' => 0,
+                'message' => 'Error: ' . $e->getMessage()
+            ]);
+        }
+    }
+
+    /**
+     * Get all extracted images from temp directory
+     */
+    private function getExtractedImages($path, $uploadId = 'N/A')
+    {
+        $images = [];
+        $allowedExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+        $skippedFiles = [];
+
+        Log::info("[$uploadId] Scanning extracted images", [
+            'scan_path' => $path,
+            'allowed_extensions' => $allowedExtensions
+        ]);
+
+        try {
+            // Recursively get all files
+            $files = File::allFiles($path);
+
+            Log::info("[$uploadId] Found files in ZIP", [
+                'total_files' => count($files),
+                'scan_path' => $path
+            ]);
+
+            foreach ($files as $file) {
+                $extension = strtolower($file->getExtension());
+                $filename = $file->getFilename();
+                $fileSize = $file->getSize();
+                $relativePath = $file->getRelativePathname();
+
+                if (in_array($extension, $allowedExtensions)) {
+                    // Use filename as key for easy lookup
+                    $images[$filename] = $file->getRealPath();
+
+                    Log::debug("[$uploadId] Valid image found", [
+                        'filename' => $filename,
+                        'extension' => $extension,
+                        'size' => $fileSize,
+                        'relative_path' => $relativePath,
+                        'full_path' => $file->getRealPath()
+                    ]);
+                } else {
+                    $skippedFiles[] = [
+                        'filename' => $filename,
+                        'extension' => $extension,
+                        'reason' => 'unsupported_extension'
+                    ];
+
+                    Log::debug("[$uploadId] Skipped file (unsupported extension)", [
+                        'filename' => $filename,
+                        'extension' => $extension,
+                        'relative_path' => $relativePath
+                    ]);
+                }
+            }
+
+            Log::info("[$uploadId] Image extraction summary", [
+                'total_files_found' => count($files),
+                'valid_images' => count($images),
+                'skipped_files' => count($skippedFiles),
+                'valid_image_list' => array_keys($images),
+                'skipped_files_detail' => $skippedFiles
+            ]);
+
+        } catch (\Exception $e) {
+            Log::error("[$uploadId] Error scanning extracted images", [
+                'error' => $e->getMessage(),
+                'scan_path' => $path,
+                'error_file' => $e->getFile(),
+                'error_line' => $e->getLine()
+            ]);
+        }
+
+        return $images;
+    }
+
+    /**
+     * Process single products with images
+     */
+    private function processSingleProductsWithImages($rows, $headers, $extractedImages, $uploadId)
+    {
+        $success = 0;
+        $failed = 0;
+        $errors = [];
+        $imageErrors = [];
+
+        Log::info("[$uploadId] Starting single products processing", [
+            'total_rows' => count($rows),
+            'available_images' => count($extractedImages),
+            'headers' => $headers
+        ]);
+
+        foreach ($rows as $index => $row) {
+            $rowNumber = $index + 2;
+            $rowId = "Row_{$rowNumber}";
+
+            Log::info("[$uploadId][$rowId] Processing single product", [
+                'row_index' => $index,
+                'row_number' => $rowNumber,
+                'raw_data' => $row
+            ]);
+
+            try {
+                // Map row data
+                $productData = $this->mapRowData($row, $headers);
+
+                Log::info("[$uploadId][$rowId] Mapped product data", [
+                    'product_name' => $productData['product_name'] ?? 'N/A',
+                    'regular_price' => $productData['regular_price'] ?? 'N/A',
+                    'sale_price' => $productData['sale_price'] ?? 'N/A',
+                    'stock_quantity' => $productData['stock_quantity'] ?? 'N/A',
+                    'category_ids' => $productData['category_ids'] ?? 'N/A',
+                    'images_specified' => $productData['images'] ?? 'none',
+                    'all_fields' => $productData
+                ]);
+
+                // Process images if specified
+                $uploadedImages = [];
+                if (!empty($productData['images'])) {
+                    Log::info("[$uploadId][$rowId] Processing images", [
+                        'images_specified' => $productData['images'],
+                        'available_images' => array_keys($extractedImages)
+                    ]);
+
+                    $imageResult = $this->processProductImages($productData['images'], $extractedImages, $rowNumber, $uploadId);
+                    $uploadedImages = $imageResult['uploaded'];
+
+                    Log::info("[$uploadId][$rowId] Image processing completed", [
+                        'images_requested' => $productData['images'],
+                        'images_uploaded' => $uploadedImages,
+                        'upload_count' => count($uploadedImages),
+                        'image_errors' => $imageResult['errors']
+                    ]);
+
+                    if (!empty($imageResult['errors'])) {
+                        $imageErrors = array_merge($imageErrors, $imageResult['errors']);
+                    }
+                } else {
+                    Log::info("[$uploadId][$rowId] No images specified for this product");
+                }
+
+                // Create product with processed images
+                $productData['processed_images'] = implode(',', $uploadedImages);
+
+                Log::info("[$uploadId][$rowId] Creating single product", [
+                    'product_name' => $productData['product_name'],
+                    'processed_images' => $productData['processed_images']
+                ]);
+
+                // Continue with existing single product creation logic
+                $result = $this->createSingleProduct($productData);
+
+                if ($result) {
+                    $success++;
+                    Log::info("[$uploadId][$rowId] Single product created successfully", [
+                        'product_name' => $productData['product_name'],
+                        'images_count' => count($uploadedImages)
+                    ]);
+                } else {
+                    $failed++;
+                    $errorMsg = "Row {$rowNumber}: Failed to create product";
+                    $errors[] = $errorMsg;
+                    Log::error("[$uploadId][$rowId] Failed to create product", [
+                        'product_name' => $productData['product_name'],
+                        'error' => 'Product creation returned false'
+                    ]);
+                }
+
+            } catch (\Exception $e) {
+                $failed++;
+                $errorMsg = "Row {$rowNumber}: " . $e->getMessage();
+                $errors[] = $errorMsg;
+
+                Log::error("[$uploadId][$rowId] Exception during product creation", [
+                    'error_message' => $e->getMessage(),
+                    'error_file' => $e->getFile(),
+                    'error_line' => $e->getLine(),
+                    'product_data' => $productData ?? 'not_mapped'
+                ]);
+            }
+        }
+
+        Log::info("[$uploadId] Single products processing completed", [
+            'total_processed' => count($rows),
+            'success_count' => $success,
+            'failed_count' => $failed,
+            'total_errors' => count($errors),
+            'total_image_errors' => count($imageErrors)
+        ]);
+
+        return [
+            'success' => $success,
+            'failed' => $failed,
+            'errors' => $errors,
+            'image_errors' => $imageErrors
+        ];
+    }
+
+    /**
+     * Process variant products with images
+     */
+    private function processVariantProductsWithImages($rows, $headers, $extractedImages, $uploadId)
+    {
+        $successfulProducts = 0;
+        $failedProducts = 0;
+        $errors = [];
+        $imageErrors = [];
+
+        Log::info("[$uploadId] Starting variant products processing", [
+            'total_rows' => count($rows),
+            'available_images' => count($extractedImages),
+            'headers' => $headers
+        ]);
+
+        // Group rows by product name
+        $productGroups = $this->groupVariantRows($rows, $headers);
+
+        Log::info("[$uploadId] Grouped variant products", [
+            'total_products' => count($productGroups),
+            'product_names' => array_keys($productGroups)
+        ]);
+
+        foreach ($productGroups as $productName => $variants) {
+            $productId = "Product_" . str_replace(' ', '_', $productName);
+
+            Log::info("[$uploadId][$productId] Processing variant product", [
+                'product_name' => $productName,
+                'variant_count' => count($variants)
+            ]);
+
+            try {
+                $variantDataList = [];
+
+                foreach ($variants as $variantInfo) {
+                    $rowNumber = $variantInfo['index'] + 2;
+                    $rowId = "Row_{$rowNumber}";
+                    $productData = $this->mapRowData($variantInfo['row'], $headers);
+
+                    Log::info("[$uploadId][$productId][$rowId] Processing variant", [
+                        'variant_attributes' => $productData['attribute_ids'] ?? 'none',
+                        'variant_values' => $productData['attribute_values'] ?? 'none',
+                        'images_specified' => $productData['images'] ?? 'none',
+                        'regular_price' => $productData['regular_price'] ?? 'N/A'
+                    ]);
+
+                    // Process images for this variant
+                    $uploadedImages = [];
+                    if (!empty($productData['images'])) {
+                        Log::info("[$uploadId][$productId][$rowId] Processing variant images", [
+                            'images_specified' => $productData['images'],
+                            'available_images' => array_keys($extractedImages)
+                        ]);
+
+                        $imageResult = $this->processProductImages($productData['images'], $extractedImages, $rowNumber, $uploadId);
+                        $uploadedImages = $imageResult['uploaded'];
+
+                        Log::info("[$uploadId][$productId][$rowId] Variant image processing completed", [
+                            'images_uploaded' => $uploadedImages,
+                            'upload_count' => count($uploadedImages),
+                            'image_errors' => $imageResult['errors']
+                        ]);
+
+                        if (!empty($imageResult['errors'])) {
+                            $imageErrors = array_merge($imageErrors, $imageResult['errors']);
+                        }
+                    } else {
+                        Log::info("[$uploadId][$productId][$rowId] No images specified for this variant");
+                    }
+
+                    $productData['processed_images'] = implode(',', $uploadedImages);
+                    $variantDataList[] = $productData;
+                }
+
+                // Create product with all variants
+                Log::info("[$uploadId][$productId] Creating variant product with all variants", [
+                    'variant_count' => count($variantDataList),
+                    'total_images_across_variants' => array_sum(array_map(function($v) {
+                        return count(explode(',', $v['processed_images'] ?? ''));
+                    }, $variantDataList))
+                ]);
+
+                $result = $this->createVariantProductWithImages($productName, $variantDataList);
+
+                if ($result) {
+                    $successfulProducts++;
+                    Log::info("[$uploadId][$productId] Variant product created successfully");
+                } else {
+                    $failedProducts++;
+                    $errorMsg = "Failed to create product: {$productName}";
+                    $errors[] = $errorMsg;
+                    Log::error("[$uploadId][$productId] Failed to create variant product", [
+                        'error' => 'Product creation returned false'
+                    ]);
+                }
+
+            } catch (\Exception $e) {
+                $failedProducts++;
+                $errorMsg = "Product '{$productName}': " . $e->getMessage();
+                $errors[] = $errorMsg;
+
+                Log::error("[$uploadId][$productId] Exception during variant product creation", [
+                    'error_message' => $e->getMessage(),
+                    'error_file' => $e->getFile(),
+                    'error_line' => $e->getLine()
+                ]);
+            }
+        }
+
+        return [
+            'success' => $successfulProducts,
+            'failed' => $failedProducts,
+            'errors' => $errors,
+            'image_errors' => $imageErrors
+        ];
+    }
+
+    /**
+     * Process images for a product/variant
+     */
+    private function processProductImages($imageString, $extractedImages, $rowNumber, $uploadId = 'N/A')
+    {
+        $uploaded = [];
+        $errors = [];
+
+        Log::info("[$uploadId][Row_$rowNumber] Starting image processing", [
+            'image_string' => $imageString,
+            'available_images' => array_keys($extractedImages)
+        ]);
+
+        // Split comma-separated image names
+        $imageNames = array_map('trim', explode(',', $imageString));
+
+        Log::info("[$uploadId][Row_$rowNumber] Parsed image names", [
+            'requested_images' => $imageNames,
+            'image_count' => count($imageNames)
+        ]);
+
+        // Limit to 5 images per variant
+        if (count($imageNames) > 5) {
+            $errorMsg = "Row {$rowNumber}: More than 5 images specified. Using first 5 only.";
+            $errors[] = $errorMsg;
+            $imageNames = array_slice($imageNames, 0, 5);
+
+            Log::warning("[$uploadId][Row_$rowNumber] Too many images specified", [
+                'requested_count' => count($imageNames),
+                'limited_to' => 5,
+                'final_list' => $imageNames
+            ]);
+        }
+
+        foreach ($imageNames as $index => $imageName) {
+            if (empty($imageName)) {
+                Log::debug("[$uploadId][Row_$rowNumber] Skipping empty image name at index $index");
+                continue;
+            }
+
+            Log::info("[$uploadId][Row_$rowNumber] Processing image: $imageName", [
+                'image_index' => $index,
+                'image_name' => $imageName,
+                'exists_in_zip' => isset($extractedImages[$imageName])
+            ]);
+
+            // Check if image exists in extracted files
+            if (isset($extractedImages[$imageName])) {
+                try {
+                    // Generate unique filename
+                    $extension = pathinfo($imageName, PATHINFO_EXTENSION);
+                    $newFilename = time() . '_' . uniqid() . '.' . $extension;
+
+                    // Get the source path
+                    $sourcePath = $extractedImages[$imageName];
+
+                    // Use Laravel Storage system to match existing image handling
+                    // This matches exactly how image_save() function works
+                    $productDir = trim(config('global.product_image_upload_dir'), '/'); // products
+                    $uploadBucket = config('global.upload_bucket'); // public
+
+                    Log::info("[$uploadId][Row_$rowNumber] Image path configuration", [
+                        'original_name' => $imageName,
+                        'new_filename' => $newFilename,
+                        'product_dir' => $productDir,
+                        'upload_bucket' => $uploadBucket,
+                        'source_path' => $sourcePath
+                    ]);
+
+                    // Use Laravel Storage to match exactly how regular product images are stored
+                    try {
+                        // Copy file to temp location first, then use Storage
+                        $tempFile = storage_path('app/temp/' . $newFilename);
+                        File::copy($sourcePath, $tempFile);
+
+                        // Use Storage::disk()->putFileAs to match image_save behavior
+                        $disk = \Storage::disk($uploadBucket);
+                        $storedPath = $disk->putFileAs($productDir, new \Illuminate\Http\File($tempFile), $newFilename);
+
+                        // Clean up temp file
+                        if (File::exists($tempFile)) {
+                            File::delete($tempFile);
+                        }
+
+                        if ($storedPath) {
+                            $uploaded[] = $newFilename;
+
+                            Log::info("[$uploadId][Row_$rowNumber] Image stored successfully via Storage", [
+                                'original_name' => $imageName,
+                                'new_filename' => $newFilename,
+                                'stored_path' => $storedPath,
+                                'access_url' => $disk->url($storedPath)
+                            ]);
+                        } else {
+                            $errorMsg = "Row {$rowNumber}: Failed to store image '{$imageName}' via Storage";
+                            $errors[] = $errorMsg;
+
+                            Log::error("[$uploadId][Row_$rowNumber] Storage operation failed", [
+                                'original_name' => $imageName,
+                                'new_filename' => $newFilename,
+                                'product_dir' => $productDir
+                            ]);
+                        }
+
+                    } catch (\Exception $storageException) {
+                        $errorMsg = "Row {$rowNumber}: Storage exception for image '{$imageName}': " . $storageException->getMessage();
+                        $errors[] = $errorMsg;
+
+                        Log::error("[$uploadId][Row_$rowNumber] Storage exception", [
+                            'original_name' => $imageName,
+                            'new_filename' => $newFilename,
+                            'error' => $storageException->getMessage(),
+                            'error_file' => $storageException->getFile(),
+                            'error_line' => $storageException->getLine()
+                        ]);
+                    }
+
+                } catch (\Exception $e) {
+                    $errorMsg = "Row {$rowNumber}: Failed to process image '{$imageName}': " . $e->getMessage();
+                    $errors[] = $errorMsg;
+
+                    Log::error("[$uploadId][Row_$rowNumber] Image processing exception", [
+                        'original_name' => $imageName,
+                        'error_message' => $e->getMessage(),
+                        'error_file' => $e->getFile(),
+                        'error_line' => $e->getLine()
+                    ]);
+                }
+            } else {
+                $errorMsg = "Row {$rowNumber}: Image '{$imageName}' not found in ZIP file";
+                $errors[] = $errorMsg;
+
+                Log::warning("[$uploadId][Row_$rowNumber] Image not found in ZIP", [
+                    'requested_image' => $imageName,
+                    'available_images' => array_keys($extractedImages)
+                ]);
+            }
+        }
+
+        Log::info("[$uploadId][Row_$rowNumber] Image processing completed", [
+            'requested_images' => $imageNames,
+            'successfully_uploaded' => $uploaded,
+            'upload_count' => count($uploaded),
+            'error_count' => count($errors),
+            'errors' => $errors
+        ]);
+
+        return [
+            'uploaded' => $uploaded,
+            'errors' => $errors
+        ];
+    }
+
+    /**
+     * Map row data to associative array
+     */
+    private function mapRowData($row, $headers)
+    {
+        $data = [];
+        foreach ($headers as $index => $header) {
+            $cleanHeader = str_replace('*', '', $header);
+            $data[$cleanHeader] = isset($row[$index]) ? trim($row[$index]) : '';
+        }
+
+        // Build category_ids from parent_category_id, subcategory_id, child_category_id
+        $categoryIds = [];
+
+        // Extract parent category ID
+        if (!empty($data['parent_category_id'])) {
+            // Extract ID from format "ID - Name"
+            if (preg_match('/^(\d+)/', trim($data['parent_category_id']), $matches)) {
+                $categoryIds[] = $matches[1];
+            }
+        }
+
+        // Extract subcategory ID
+        if (!empty($data['subcategory_id'])) {
+            // Extract ID from format "ID - Name (Parent: ParentName)"
+            if (preg_match('/^(\d+)/', trim($data['subcategory_id']), $matches)) {
+                $categoryIds[] = $matches[1];
+            }
+        }
+
+        // Extract child category ID
+        if (!empty($data['child_category_id'])) {
+            // Extract ID from format "ID - Name (Path: Grandparent > Parent)"
+            if (preg_match('/^(\d+)/', trim($data['child_category_id']), $matches)) {
+                $categoryIds[] = $matches[1];
+            }
+        }
+
+        // Set category_ids for backward compatibility with processing logic
+        if (!empty($categoryIds)) {
+            $data['category_ids'] = implode(',', $categoryIds);
+        }
+
+        return $data;
+    }
+
+    /**
+     * Group variant rows by product name
+     */
+    private function groupVariantRows($rows, $headers)
+    {
+        $groups = [];
+        $headerMap = array_flip($headers);
+
+        foreach ($rows as $index => $row) {
+            $productName = trim($row[$headerMap['product_name*'] ?? $headerMap['product_name'] ?? 0] ?? '');
+            if (!empty($productName)) {
+                $groups[$productName][] = ['row' => $row, 'index' => $index];
+            }
+        }
+
+        return $groups;
+    }
+
+    /**
+     * Create single product (existing logic adapted)
+     */
+    private function createSingleProduct($productData)
+    {
+        try {
+            // Validate required fields
+            $missingFields = [];
+
+            if (empty($productData['product_name'])) {
+                $missingFields[] = 'product_name';
+            }
+            if (empty($productData['category_ids'])) {
+                $missingFields[] = 'category_ids';
+            }
+            if (empty($productData['regular_price']) || !is_numeric($productData['regular_price'])) {
+                $missingFields[] = 'regular_price';
+            }
+            if (empty($productData['sale_price']) || !is_numeric($productData['sale_price'])) {
+                $missingFields[] = 'sale_price';
+            }
+            if (empty($productData['stock_quantity']) || !is_numeric($productData['stock_quantity'])) {
+                $missingFields[] = 'stock_quantity';
+            }
+
+            if (!empty($missingFields)) {
+                Log::error('Single product creation failed - missing fields:', [
+                    'missing_fields' => $missingFields,
+                    'product_data' => $productData
+                ]);
+                return false;
+            }
+
+            // Process categories
+            $categoryIds = $this->processCategoryIds($productData['category_ids']);
+            if (empty($categoryIds)) {
+                Log::error('Single product creation failed - invalid categories:', [
+                    'category_ids_input' => $productData['category_ids']
+                ]);
+                return false;
+            }
+
+            // Process brand
+            $brandId = (int)($productData['brand_id'] ?? 0);
+
+            // Process specifications and details
+            $specifications = $this->parseKeyValuePairs($productData['specifications'] ?? '');
+            $productDetails = $this->parseKeyValuePairs($productData['product_details'] ?? '');
+
+            // Use the existing createProduct method
+            $productId = $this->createProduct($productData, $categoryIds, $brandId, $specifications, $productDetails);
+
+            if ($productId) {
+                // If we have images, update the product_selected_attribute_list with images
+                if (!empty($productData['processed_images'])) {
+                    $this->updateProductImages($productId, $productData['processed_images']);
+                }
+
+                Log::info('Single product created successfully:', [
+                    'product_id' => $productId,
+                    'images' => $productData['processed_images'] ?? 'none'
+                ]);
+                return true;
+            }
+
+            return false;
+
+        } catch (\Exception $e) {
+            Log::error('Single product creation exception:', [
+                'error' => $e->getMessage(),
+                'product_data' => $productData
+            ]);
+            return false;
+        }
+    }
+
+    /**
+     * Update product with images
+     */
+    private function updateProductImages($productId, $images)
+    {
+        try {
+            // Update the product_selected_attribute_list table with images
+            DB::table('product_selected_attribute_list')
+                ->where('product_id', $productId)
+                ->update(['image' => $images]);
+
+            Log::info('Product images updated:', [
+                'product_id' => $productId,
+                'images' => $images
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Failed to update product images:', [
+                'product_id' => $productId,
+                'images' => $images,
+                'error' => $e->getMessage()
+            ]);
+        }
+    }
+
+    /**
+     * Create variant product with images (for new upload with images functionality)
+     */
+    private function createVariantProductWithImages($productName, $variantDataList)
+    {
+        try {
+            Log::info('Creating variant product with images:', [
+                'product_name' => $productName,
+                'variant_count' => count($variantDataList)
+            ]);
+
+            // Validate that we have at least one variant
+            if (empty($variantDataList)) {
+                Log::error('No variants provided for product:', ['product_name' => $productName]);
+                return false;
+            }
+
+            // Transform the data to match the existing variant product structure
+            $variantResults = [];
+            foreach ($variantDataList as $index => $variant) {
+                // Process categories for this variant data
+                $categoryIds = $this->processCategoryIds($variant['category_ids'] ?? '');
+                $variant['category_ids_processed'] = $categoryIds;
+
+                // Ensure brand_id is integer
+                $variant['brand_id'] = (int)($variant['brand_id'] ?? 0);
+
+                Log::info('Processed variant data for creation:', [
+                    'variant_index' => $index,
+                    'category_ids_input' => $variant['category_ids'] ?? '',
+                    'category_ids_processed' => $categoryIds,
+                    'brand_id' => $variant['brand_id'],
+                    'processed_images' => $variant['processed_images'] ?? 'none'
+                ]);
+
+                $variantResults[] = [
+                    'data' => $variant,
+                    'index' => $index
+                ];
+            }
+
+            // Use the existing createVariantProduct method
+            $result = $this->createVariantProduct($productName, $variantResults, time());
+
+            if ($result && $result['success']) {
+                Log::info('Variant product with images created successfully:', [
+                    'product_name' => $productName,
+                    'product_id' => $result['product_id'],
+                    'variants_created' => $result['variants_created']
+                ]);
+                return true;
+            }
+
+            Log::error('Failed to create variant product with images:', [
+                'product_name' => $productName,
+                'result' => $result
+            ]);
+            return false;
+
+        } catch (\Exception $e) {
+            Log::error('Variant product creation with images exception:', [
+                'product_name' => $productName,
+                'error' => $e->getMessage()
+            ]);
+            return false;
+        }
+    }
+
+    /**
+     * Detect if we have variant products (same product names appear multiple times)
+     */
+    private function detectVariantProducts($rows, $headers)
+    {
+        $headerMap = array_flip($headers);
+        $productNames = [];
+
+        foreach ($rows as $row) {
+            $productName = trim($row[$headerMap['product_name*'] ?? $headerMap['product_name'] ?? 0] ?? '');
+            if (!empty($productName)) {
+                $productNames[] = $productName;
+            }
+        }
+
+        // Count occurrences of each product name
+        $nameCounts = array_count_values($productNames);
+
+        // If any product name appears more than once, we have variants
+        foreach ($nameCounts as $count) {
+            if ($count > 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Process variant products by grouping rows with same product_name
+     */
+    private function processVariantProducts($rows, $headers)
+    {
+        $successfulProducts = 0;
+        $failedProducts = 0;
+        $errors = [];
+        $headerMap = array_flip($headers);
+
+        // Group rows by product name
+        $productGroups = [];
+        foreach ($rows as $index => $row) {
+            $productName = trim($row[$headerMap['product_name*'] ?? $headerMap['product_name'] ?? 0] ?? '');
+            if (!empty($productName)) {
+                $productGroups[$productName][] = ['row' => $row, 'index' => $index];
+            }
+        }
+
+        $productIdentityId = 1; // Start with product ID 1
+
+        foreach ($productGroups as $productName => $variants) {
+            try {
+                Log::info("Processing variant product group {$productIdentityId}: {$productName} with " . count($variants) . " variants");
+
+                $variantResults = [];
+                $groupErrors = [];
+
+                // First, validate all variants in this group
+                foreach ($variants as $variantData) {
+                    $row = $variantData['row'];
+                    $index = $variantData['index'];
+                    $rowNumber = $index + 2;
+
+                    // Map row data
+                    $productData = [];
+                    foreach ($headers as $headerIndex => $header) {
+                        $productData[$header] = $row[$headerIndex] ?? '';
+                    }
+
+                    // Validate this variant
+                    $validationResult = $this->validateVariantRow($productData, $rowNumber);
+                    if (!$validationResult['valid']) {
+                        $groupErrors[] = $validationResult['error'];
+                    } else {
+                        $variantResults[] = [
+                            'data' => $validationResult['data'],
+                            'row_number' => $rowNumber
+                        ];
+                    }
+                }
+
+                // If any variant in the group failed validation, fail the entire product
+                if (!empty($groupErrors)) {
+                    $errors = array_merge($errors, $groupErrors);
+                    $failedProducts++;
+                    Log::error("Product group {$productIdentityId} ({$productName}) failed validation");
+                } else {
+                    // All variants validated successfully, create the variant product
+                    $result = $this->createVariantProduct($productName, $variantResults, $productIdentityId);
+
+                    if ($result['success']) {
+                        $successfulProducts++;
+                        Log::info("Successfully created variant product {$productIdentityId}: {$productName} with " . count($variantResults) . " variants");
+                    } else {
+                        $failedProducts++;
+                        if (!empty($result['error'])) {
+                            $errors[] = "Product '{$productName}': " . $result['error'];
+                        }
+                        Log::error("Failed to create variant product {$productIdentityId}: {$productName}");
+                    }
+                }
+
+                $productIdentityId++; // Move to next product ID
+
+            } catch (\Exception $e) {
+                Log::error("Error processing variant product group {$productIdentityId} ({$productName}): " . $e->getMessage());
+                $errors[] = "Product '{$productName}': " . $e->getMessage();
+                $failedProducts++;
+                $productIdentityId++; // Still increment even on error
+            }
+        }
+
+        Log::info("Variant products processing completed:", [
+            'successful_products' => $successfulProducts,
+            'failed_products' => $failedProducts,
+            'total_product_groups' => count($productGroups)
+        ]);
+
+        return [
+            'success' => $successfulProducts,
+            'failed' => $failedProducts,
+            'errors' => $errors
+        ];
+    }
+
+    /**
+     * Validate a single variant row
+     */
+    private function validateVariantRow($productData, $rowNumber)
+    {
+        try {
+            // Clean and trim field values
+            foreach ($productData as $key => $value) {
+                $productData[$key] = trim($value ?? '');
+            }
+
+            // Validate required fields
+            $missingFields = [];
+
+            if (empty($productData['product_name*']) && empty($productData['product_name'])) {
+                $missingFields[] = 'product_name';
+            }
+            if (empty($productData['category_ids*']) && empty($productData['category_ids'])) {
+                $missingFields[] = 'category_ids';
+            }
+
+            $regularPrice = $productData['regular_price*'] ?? $productData['regular_price'] ?? '';
+            if (empty($regularPrice) || !is_numeric($regularPrice)) {
+                $missingFields[] = 'regular_price';
+            }
+
+            $salePrice = $productData['sale_price*'] ?? $productData['sale_price'] ?? '';
+            if (empty($salePrice) || !is_numeric($salePrice)) {
+                $missingFields[] = 'sale_price';
+            }
+
+            $stockQuantity = $productData['stock_quantity*'] ?? $productData['stock_quantity'] ?? '';
+            if (empty($stockQuantity) || !is_numeric($stockQuantity)) {
+                $missingFields[] = 'stock_quantity';
+            }
+
+            // Update productData with clean values
+            $productData['product_name'] = $productData['product_name*'] ?? $productData['product_name'] ?? '';
+            $productData['category_ids'] = $productData['category_ids*'] ?? $productData['category_ids'] ?? '';
+            $productData['regular_price'] = $regularPrice;
+            $productData['sale_price'] = $salePrice;
+            $productData['stock_quantity'] = $stockQuantity;
+
+            if (!empty($missingFields)) {
+                return [
+                    'valid' => false,
+                    'error' => "Row {$rowNumber}: Missing/invalid required fields: " . implode(', ', $missingFields)
+                ];
+            }
+
+            // Validate prices
+            if (!is_numeric($productData['regular_price']) || !is_numeric($productData['sale_price'])) {
+                return [
+                    'valid' => false,
+                    'error' => "Row {$rowNumber}: Invalid price format"
+                ];
+            }
+
+            if ($productData['sale_price'] > $productData['regular_price']) {
+                return [
+                    'valid' => false,
+                    'error' => "Row {$rowNumber}: Sale price cannot be greater than regular price"
+                ];
+            }
+
+            // Process categories
+            $categoryIds = $this->processCategoryIds($productData['category_ids']);
+            if (empty($categoryIds)) {
+                return [
+                    'valid' => false,
+                    'error' => "Row {$rowNumber}: Invalid or missing category IDs: '{$productData['category_ids']}'"
+                ];
+            }
+
+            $productData['category_ids_processed'] = $categoryIds;
+            $productData['brand_id'] = (int)($productData['brand_id'] ?? 0);
+
+            return [
+                'valid' => true,
+                'data' => $productData
+            ];
+
+        } catch (\Exception $e) {
+            return [
+                'valid' => false,
+                'error' => "Row {$rowNumber}: " . $e->getMessage()
+            ];
+        }
+    }
+
+    /**
+     * Create a variant product with multiple variants (proper variant product structure)
+     */
+    private function createVariantProduct($productName, $variantResults, $productIdentityId)
+    {
+        DB::beginTransaction();
+
+        try {
+            Log::info("Creating variant product {$productIdentityId}: {$productName}");
+
+            // Use the first variant's common data for the main product
+            $firstVariant = $variantResults[0]['data'];
+
+            // Prepare main product data
+            $productInsert = [
+                'product_name' => $productName,
+                'product_desc_full' => $firstVariant['product_desc_full'] ?? '',
+                'product_desc_short' => $firstVariant['product_desc_full'] ?? '',
+                'product_type' => 2, // Variant product
+                'product_vender_id' => auth()->id(),
+                'product_created_by' => auth()->id(),
+                'product_brand_id' => $firstVariant['brand_id'],
+                'created_at' => now(),
+                'product_unique_iden' => -1,
+                'product_status' => ($firstVariant['active'] ?? 0) ? 1 : 0,
+                'product_vendor_status' => 0,
+                'product_deleted' => 0,
+                'product_variation_type' => 1,
+                'product_taxable' => 1,
+                'activity_id' => 1,
+                'shipment_and_policies' => $firstVariant['shipment_and_policies'] ?? '',
+                'new_arrival' => ($firstVariant['new_arrival'] ?? 0) ? 1 : 0,
+                'extra_info' => $firstVariant['extra_info'] ?? '',
+                'extra_info_title' => $firstVariant['extra_info_title'] ?? '',
+                'product_code' => $firstVariant['product_code'] ?? ''
+            ];
+
+            Log::info('Creating main variant product with data:', $productInsert);
+
+            // Insert main product
+            $productId = DB::table('product')->insertGetId($productInsert);
+
+            Log::info('Main variant product created with ID:', ['product_id' => $productId]);
+
+            // Insert product categories
+            foreach ($firstVariant['category_ids_processed'] as $categoryId) {
+                DB::table('product_category')->insert([
+                    'product_id' => $productId,
+                    'category_id' => $categoryId
+                ]);
+            }
+
+            // Create variant combinations in product_selected_attribute_list
+            $variantsCreated = 0;
+            foreach ($variantResults as $index => $variantResult) {
+                $variantData = $variantResult['data'];
+
+                // Parse attribute IDs and values from variant data
+                $attributeIds = !empty($variantData['attribute_ids*']) ?
+                    explode(',', trim($variantData['attribute_ids*'])) :
+                    (!empty($variantData['attribute_ids']) ? explode(',', trim($variantData['attribute_ids'])) : []);
+
+                $attributeValues = !empty($variantData['attribute_values*']) ?
+                    explode(',', trim($variantData['attribute_values*'])) :
+                    (!empty($variantData['attribute_values']) ? explode(',', trim($variantData['attribute_values'])) : []);
+
+                // Clean and validate attributes
+                $attributeIds = array_map('trim', $attributeIds);
+                $attributeValues = array_map('trim', $attributeValues);
+                $attributeIds = array_filter($attributeIds, 'is_numeric');
+                $attributeValues = array_filter($attributeValues, 'is_numeric');
+
+                if (count($attributeIds) !== count($attributeValues)) {
+                    Log::warning("Attribute IDs and values count mismatch for variant {$index}", [
+                        'attribute_ids' => $attributeIds,
+                        'attribute_values' => $attributeValues
+                    ]);
+                    continue; // Skip this variant
+                }
+
+                // Insert variant into product_selected_attribute_list using ProductAttribute model
+                $variantInsert = [
+                    'product_id' => $productId,
+                    'regular_price' => $variantData['regular_price'],
+                    'sale_price' => $variantData['sale_price'],
+                    'stock_quantity' => $variantData['stock_quantity'],
+                    'pr_code' => $variantData['product_code'] ?? '',
+                    'weight' => $variantData['weight'] ?? 0,
+                    'length' => $variantData['length'] ?? 0,
+                    'width' => $variantData['width'] ?? 0,
+                    'height' => $variantData['height'] ?? 0,
+                    'barcode' => $variantData['bar_code'] ?? '',
+                    'product_desc' => $variantData['variant_name*'] ?? $variantData['variant_name'] ?? '',
+                    'product_full_descr' => $variantData['product_full_descr'] ?? '',
+                    'image' => $variantData['processed_images'] ?? '', // Add images for variant
+                    'manage_stock' => 1,
+                    'stock_status' => 1,
+                    'taxable' => 1,
+                    'allow_back_order' => 0
+                ];
+
+                Log::info("Creating variant with images", [
+                    'product_id' => $productId,
+                    'variant_index' => $index,
+                    'images' => $variantData['processed_images'] ?? 'none',
+                    'regular_price' => $variantData['regular_price'],
+                    'attribute_ids' => $attributeIds,
+                    'attribute_values' => $attributeValues
+                ]);
+
+                $productAttribute = ProductAttribute::create($variantInsert);
+                $variantId = $productAttribute->product_attribute_id;
+
+                if ($variantId) {
+                    $variantsCreated++;
+
+                    // Create attribute variations for this variant in product_variations table
+                    for ($i = 0; $i < count($attributeIds); $i++) {
+                        $attributeId = (int)$attributeIds[$i];
+                        $attributeValueId = (int)$attributeValues[$i];
+
+                        DB::table('product_variations')->insert([
+                            'product_id' => $productId,
+                            'product_attribute_id' => $variantId,
+                            'attribute_id' => $attributeId,
+                            'attribute_values_id' => $attributeValueId
+                        ]);
+                    }
+
+                    Log::info("Created variant {$variantId} with attributes", [
+                        'product_id' => $productId,
+                        'variant_id' => $variantId,
+                        'attribute_ids' => $attributeIds,
+                        'attribute_values' => $attributeValues
+                    ]);
+
+                    Log::info("Created variant {$variantId} for product {$productId}");
+                } else {
+                    Log::error("Failed to create variant for product {$productId}");
+                }
+            }
+
+            // Insert specifications
+            $specifications = $this->parseKeyValuePairs($firstVariant['specifications'] ?? '');
+            foreach ($specifications as $spec) {
+                DB::table('product_specifications')->insert([
+                    'product_id' => $productId,
+                    'spec_title' => $spec['title'],
+                    'spec_descp' => $spec['description']
+                ]);
+            }
+
+            // Insert product details using ProductModel format to match admin/product/create
+            $productDetailsData = $this->parseKeyValuePairs($firstVariant['product_details'] ?? '');
+
+            Log::info("Product details parsing for variant product {$productId}:", [
+                'raw_input' => $firstVariant['product_details'] ?? '',
+                'parsed_data' => $productDetailsData
+            ]);
+
+            // Convert to ProductModel expected format
+            $productDetailArray = [];
+            foreach ($productDetailsData as $detail) {
+                // Combine title and description to match manual creation format
+                $detailName = !empty($detail['description'])
+                    ? $detail['title'] . ': ' . $detail['description']
+                    : $detail['title'];
+
+                $productDetailArray[] = ['name' => $detailName];
+            }
+
+            Log::info("Product details array for variant product {$productId}:", [
+                'product_detail_array' => $productDetailArray
+            ]);
+
+            // Use ProductModel method to save product_details (matches admin/product/create)
+            if (!empty($productDetailArray)) {
+                $productData = ['product_detail' => $productDetailArray];
+
+                try {
+                    // Use the same method as admin/product/create
+                    ProductDetail::where('product_id', $productId)->delete();
+                    foreach ($productData['product_detail'] as $key => $row) {
+                        $product_detail = new ProductDetail();
+                        $product_detail->product_id = $productId;
+                        $product_detail->name = $row['name'];
+                        $product_detail->save();
+
+                        Log::info("Saved product detail for variant product {$productId}:", [
+                            'detail_name' => $row['name']
+                        ]);
+                    }
+                } catch (\Exception $e) {
+                    Log::error("Error saving product details for variant product {$productId}: " . $e->getMessage());
+                }
+            } else {
+                Log::warning("No product details to save for variant product {$productId}");
+            }
+
+            DB::commit();
+
+            Log::info("Successfully created variant product {$productId} with {$variantsCreated} variants");
+
+            return [
+                'success' => true,
+                'product_id' => $productId,
+                'variants_created' => $variantsCreated
+            ];
+
+        } catch (\Exception $e) {
+            DB::rollback();
+            Log::error("Error creating variant product {$productIdentityId}: " . $e->getMessage());
+            return [
+                'success' => false,
+                'error' => $e->getMessage()
+            ];
+        }
+    }
+
+
+    /**
+     * Process a single product row
+     */
+    private function processSingleProductRow($productData, $rowNumber)
+    {
+        try {
+            // Clean and trim field values
+            foreach ($productData as $key => $value) {
+                $productData[$key] = trim($value ?? '');
+            }
+
+            // Validate required fields
+            $missingFields = [];
+
+            if (empty($productData['product_name*']) && empty($productData['product_name'])) {
+                $missingFields[] = 'product_name';
+            }
+            if (empty($productData['category_ids*']) && empty($productData['category_ids'])) {
+                $missingFields[] = 'category_ids';
+            }
+
+            $regularPrice = $productData['regular_price*'] ?? $productData['regular_price'] ?? '';
+            if (empty($regularPrice) || !is_numeric($regularPrice)) {
+                $missingFields[] = 'regular_price';
+            }
+
+            $salePrice = $productData['sale_price*'] ?? $productData['sale_price'] ?? '';
+            if (empty($salePrice) || !is_numeric($salePrice)) {
+                $missingFields[] = 'sale_price';
+            }
+
+            $stockQuantity = $productData['stock_quantity*'] ?? $productData['stock_quantity'] ?? '';
+            if (empty($stockQuantity) || !is_numeric($stockQuantity)) {
+                $missingFields[] = 'stock_quantity';
+            }
+
+            // Update productData with clean values
+            $productData['product_name'] = $productData['product_name*'] ?? $productData['product_name'] ?? '';
+            $productData['category_ids'] = $productData['category_ids*'] ?? $productData['category_ids'] ?? '';
+            $productData['regular_price'] = $regularPrice;
+            $productData['sale_price'] = $salePrice;
+            $productData['stock_quantity'] = $stockQuantity;
+
+            if (!empty($missingFields)) {
+                return [
+                    'success' => false,
+                    'error' => "Row {$rowNumber}: Missing/invalid required fields: " . implode(', ', $missingFields)
+                ];
+            }
+
+            // Validate prices
+            if (!is_numeric($productData['regular_price']) || !is_numeric($productData['sale_price'])) {
+                return [
+                    'success' => false,
+                    'error' => "Row {$rowNumber}: Invalid price format"
+                ];
+            }
+
+            if ($productData['sale_price'] > $productData['regular_price']) {
+                return [
+                    'success' => false,
+                    'error' => "Row {$rowNumber}: Sale price cannot be greater than regular price"
+                ];
+            }
+
+            // Process categories
+            $categoryIds = $this->processCategoryIds($productData['category_ids']);
+            if (empty($categoryIds)) {
+                return [
+                    'success' => false,
+                    'error' => "Row {$rowNumber}: Invalid or missing category IDs: '{$productData['category_ids']}'"
+                ];
+            }
+
+            // Process brand
+            $brandId = (int)($productData['brand_id'] ?? 0);
+
+            // Process specifications and details
+            $specifications = $this->parseKeyValuePairs($productData['specifications'] ?? '');
+            $productDetails = $this->parseKeyValuePairs($productData['product_details'] ?? '');
+
+            // Create product
+            $productId = $this->createProduct($productData, $categoryIds, $brandId, $specifications, $productDetails);
+
+            if ($productId) {
+                return ['success' => true];
+            } else {
+                return [
+                    'success' => false,
+                    'error' => "Row {$rowNumber}: Failed to create product"
+                ];
+            }
+
+        } catch (\Exception $e) {
+            return [
+                'success' => false,
+                'error' => "Row {$rowNumber}: " . $e->getMessage()
+            ];
+        }
+    }
+
+    /**
+     * Process rows from uploaded file
+     */
+    private function processRows($rows, $headers)
+    {
+        // Check if we have an is_variant column
+        $headerMap = array_flip($headers);
+        $hasIsVariantColumn = isset($headerMap['is_variant*']) || isset($headerMap['is_variant']);
+
+        if ($hasIsVariantColumn) {
+            // Use explicit is_variant column to determine processing
+            Log::info('Using explicit is_variant column for processing decision');
+            return $this->processMixedProducts($rows, $headers);
+        } else {
+            // Fall back to automatic detection for backward compatibility
+            $hasVariants = $this->detectVariantProducts($rows, $headers);
+
+            Log::info('Upload detection result:', [
+                'has_variants' => $hasVariants,
+                'total_rows' => count($rows)
+            ]);
+
+            if ($hasVariants) {
+                // Process as variant products
+                return $this->processVariantProducts($rows, $headers);
+            } else {
+                // Process as single products (existing logic)
+                return $this->processSingleProducts($rows, $headers);
+            }
+        }
+    }
+
+    /**
+     * Process mixed products based on is_variant column
+     */
+    private function processMixedProducts($rows, $headers)
+    {
+        $success = 0;
+        $failed = 0;
+        $errors = [];
+        $headerMap = array_flip($headers);
+
+        // Separate rows into single and variant based on is_variant column
+        $singleProductRows = [];
+        $variantProductRows = [];
+
+        foreach ($rows as $index => $row) {
+            $isVariantValue = trim($row[$headerMap['is_variant*'] ?? $headerMap['is_variant'] ?? 0] ?? '');
+            $rowNumber = $index + 2;
+
+            // Check if this row should be processed as variant
+            $isVariant = in_array(strtolower($isVariantValue), ['yes', '1', 'true', 'variant']);
+
+            if ($isVariant) {
+                $variantProductRows[] = ['row' => $row, 'index' => $index];
+                Log::info("Row {$rowNumber}: Marked as VARIANT product (is_variant = '{$isVariantValue}')");
+            } else {
+                $singleProductRows[] = ['row' => $row, 'index' => $index];
+                Log::info("Row {$rowNumber}: Marked as SINGLE product (is_variant = '{$isVariantValue}')");
+            }
+        }
+
+        Log::info('Mixed processing separation:', [
+            'single_product_rows' => count($singleProductRows),
+            'variant_product_rows' => count($variantProductRows)
+        ]);
+
+        // Process single products first
+        if (!empty($singleProductRows)) {
+            Log::info('Processing single products via processSingleProducts() → createSingleProduct()');
+
+            // Convert back to the format expected by processSingleProducts
+            $singleRows = array_map(function($item) { return $item['row']; }, $singleProductRows);
+            $singleResults = $this->processSingleProducts($singleRows, $headers);
+
+            $success += $singleResults['success'];
+            $failed += $singleResults['failed'];
+            $errors = array_merge($errors, $singleResults['errors'] ?? []);
+
+            Log::info('Single products processing completed:', [
+                'success' => $singleResults['success'],
+                'failed' => $singleResults['failed']
+            ]);
+        }
+
+        // Process variant products
+        if (!empty($variantProductRows)) {
+            Log::info('Processing variant products via processVariantProducts() → createVariantProduct()');
+
+            // Convert back to the format expected by processVariantProducts
+            $variantRows = array_map(function($item) { return $item['row']; }, $variantProductRows);
+            $variantResults = $this->processVariantProducts($variantRows, $headers);
+
+            $success += $variantResults['success'];
+            $failed += $variantResults['failed'];
+            $errors = array_merge($errors, $variantResults['errors'] ?? []);
+
+            Log::info('Variant products processing completed:', [
+                'success' => $variantResults['success'],
+                'failed' => $variantResults['failed']
+            ]);
+        }
+
+        Log::info('Mixed processing completed:', [
+            'total_success' => $success,
+            'total_failed' => $failed,
+            'total_errors' => count($errors)
+        ]);
+
+        return [
+            'success' => $success,
+            'failed' => $failed,
+            'errors' => $errors
+        ];
+    }
+
+    /**
+     * Process mixed products with images based on is_variant column
+     */
+    private function processMixedProductsWithImages($rows, $headers, $extractedImages, $uploadId)
+    {
+        $success = 0;
+        $failed = 0;
+        $errors = [];
+        $imageErrors = [];
+        $headerMap = array_flip($headers);
+
+        // Separate rows into single and variant based on is_variant column
+        $singleProductRows = [];
+        $variantProductRows = [];
+
+        foreach ($rows as $index => $row) {
+            $isVariantValue = trim($row[$headerMap['is_variant*'] ?? $headerMap['is_variant'] ?? 0] ?? '');
+            $rowNumber = $index + 2;
+
+            // Check if this row should be processed as variant
+            $isVariant = in_array(strtolower($isVariantValue), ['yes', '1', 'true', 'variant']);
+
+            if ($isVariant) {
+                $variantProductRows[] = ['row' => $row, 'index' => $index];
+                Log::info("[$uploadId] Row {$rowNumber}: Marked as VARIANT product (is_variant = '{$isVariantValue}')");
+            } else {
+                $singleProductRows[] = ['row' => $row, 'index' => $index];
+                Log::info("[$uploadId] Row {$rowNumber}: Marked as SINGLE product (is_variant = '{$isVariantValue}')");
+            }
+        }
+
+        Log::info("[$uploadId] Mixed processing separation:", [
+            'single_product_rows' => count($singleProductRows),
+            'variant_product_rows' => count($variantProductRows)
+        ]);
+
+        // Process single products first
+        if (!empty($singleProductRows)) {
+            Log::info("[$uploadId] Processing single products via processSingleProductsWithImages() → createSingleProduct()");
+
+            // Convert back to the format expected by processSingleProductsWithImages
+            $singleRows = array_map(function($item) { return $item['row']; }, $singleProductRows);
+            $singleResults = $this->processSingleProductsWithImages($singleRows, $headers, $extractedImages, $uploadId);
+
+            $success += $singleResults['success'];
+            $failed += $singleResults['failed'];
+            $errors = array_merge($errors, $singleResults['errors'] ?? []);
+            $imageErrors = array_merge($imageErrors, $singleResults['image_errors'] ?? []);
+
+            Log::info("[$uploadId] Single products processing completed:", [
+                'success' => $singleResults['success'],
+                'failed' => $singleResults['failed']
+            ]);
+        }
+
+        // Process variant products
+        if (!empty($variantProductRows)) {
+            Log::info("[$uploadId] Processing variant products via processVariantProductsWithImages() → createVariantProduct()");
+
+            // Convert back to the format expected by processVariantProductsWithImages
+            $variantRows = array_map(function($item) { return $item['row']; }, $variantProductRows);
+            $variantResults = $this->processVariantProductsWithImages($variantRows, $headers, $extractedImages, $uploadId);
+
+            $success += $variantResults['success'];
+            $failed += $variantResults['failed'];
+            $errors = array_merge($errors, $variantResults['errors'] ?? []);
+            $imageErrors = array_merge($imageErrors, $variantResults['image_errors'] ?? []);
+
+            Log::info("[$uploadId] Variant products processing completed:", [
+                'success' => $variantResults['success'],
+                'failed' => $variantResults['failed']
+            ]);
+        }
+
+        Log::info("[$uploadId] Mixed processing completed:", [
+            'total_success' => $success,
+            'total_failed' => $failed,
+            'total_errors' => count($errors),
+            'total_image_errors' => count($imageErrors)
+        ]);
+
+        return [
+            'success' => $success,
+            'failed' => $failed,
+            'errors' => $errors,
+            'image_errors' => $imageErrors
+        ];
+    }
+
+    /**
+     * Process single products (existing logic preserved)
+     */
+    private function processSingleProducts($rows, $headers)
+    {
+        $success = 0;
+        $failed = 0;
+        $errors = [];
+        $headerMap = array_flip($headers);
+
+        // Get all categories and brands for mapping
+        $categories = Categories::where('deleted', 0)->get()->keyBy('name');
+        $brands = Brands::where(['deleted' => 0, 'active' => 1])->get()->keyBy('name');
+
+        foreach ($rows as $index => $row) {
+            $rowNumber = $index + 2; // +2 because we removed header and Excel starts from 1
+
+            try {
+                Log::info("Processing row {$rowNumber}:", [
+                    'raw_row_data' => $row,
+                    'headers' => $headers
+                ]);
+
+                // Map row data to associative array
+                $productData = [];
+                foreach ($headers as $headerIndex => $header) {
+                    $productData[$header] = $row[$headerIndex] ?? '';
+                }
+
+                Log::info("Mapped product data for row {$rowNumber}:", $productData);
+
+                // Validate required fields with detailed checking
+                $missingFields = [];
+
+                // Clean and trim field values
+                foreach ($productData as $key => $value) {
+                    $productData[$key] = trim($value ?? '');
+                }
+
+                if (empty($productData['product_name*']) && empty($productData['product_name'])) {
+                    $missingFields[] = 'product_name';
+                }
+                if (empty($productData['category_ids*']) && empty($productData['category_ids'])) {
+                    $missingFields[] = 'category_ids';
+                }
+
+                $regularPrice = $productData['regular_price*'] ?? $productData['regular_price'] ?? '';
+                if (empty($regularPrice) || !is_numeric($regularPrice)) {
+                    $missingFields[] = 'regular_price';
+                }
+
+                $salePrice = $productData['sale_price*'] ?? $productData['sale_price'] ?? '';
+                if (empty($salePrice) || !is_numeric($salePrice)) {
+                    $missingFields[] = 'sale_price';
+                }
+
+                $stockQuantity = $productData['stock_quantity*'] ?? $productData['stock_quantity'] ?? '';
+                if (empty($stockQuantity) || !is_numeric($stockQuantity)) {
+                    $missingFields[] = 'stock_quantity';
+                }
+
+                // Update productData with clean values
+                $productData['product_name'] = $productData['product_name*'] ?? $productData['product_name'] ?? '';
+                $productData['category_ids'] = $productData['category_ids*'] ?? $productData['category_ids'] ?? '';
+                $productData['regular_price'] = $regularPrice;
+                $productData['sale_price'] = $salePrice;
+                $productData['stock_quantity'] = $stockQuantity;
+
+                Log::info("Row {$rowNumber} validation:", [
+                    'product_data' => $productData,
+                    'missing_fields' => $missingFields
+                ]);
+
+                if (!empty($missingFields)) {
+                    $errors[] = "Row {$rowNumber}: Missing/invalid required fields: " . implode(', ', $missingFields);
+                    $failed++;
+                    continue;
+                }
+
+                // Validate prices
+                if (!is_numeric($productData['regular_price']) || !is_numeric($productData['sale_price'])) {
+                    $errors[] = "Row {$rowNumber}: Invalid price format";
+                    $failed++;
+                    continue;
+                }
+
+                if ($productData['sale_price'] > $productData['regular_price']) {
+                    $errors[] = "Row {$rowNumber}: Sale price cannot be greater than regular price";
+                    $failed++;
+                    continue;
+                }
+
+                // Process categories - directly use category IDs
+                $categoryIds = $this->processCategoryIds($productData['category_ids']);
+                Log::info("Row {$rowNumber}: Category processing", [
+                    'category_ids_input' => $productData['category_ids'],
+                    'parsed_category_ids' => $categoryIds
+                ]);
+
+                if (empty($categoryIds)) {
+                    $errors[] = "Row {$rowNumber}: Invalid or missing category IDs: '{$productData['category_ids']}'";
+                    $failed++;
+                    continue;
+                }
+
+                // Process brand - directly use brand ID
+                $brandId = (int)($productData['brand_id'] ?? 0);
+
+                // Process specifications
+                $specifications = $this->parseKeyValuePairs($productData['specifications'] ?? '');
+
+                // Process product details
+                $productDetails = $this->parseKeyValuePairs($productData['product_details'] ?? '');
+
+                // Create product
+                $productId = $this->createProduct($productData, $categoryIds, $brandId, $specifications, $productDetails);
+
+                if ($productId) {
+                    $success++;
+                } else {
+                    $errors[] = "Row {$rowNumber}: Failed to create product";
+                    $failed++;
+                }
+
+            } catch (\Exception $e) {
+                Log::error("Row {$rowNumber} processing error:", [
+                    'error' => $e->getMessage(),
+                    'trace' => $e->getTraceAsString(),
+                    'product_data' => $productData
+                ]);
+                $errors[] = "Row {$rowNumber}: " . $e->getMessage();
+                $failed++;
+            }
+        }
+
+        return [
+            'success' => $success,
+            'failed' => $failed,
+            'errors' => $errors
+        ];
+    }
+
+    /**
+     * Process category IDs and return array of valid IDs
+     */
+    private function processCategoryIds($categoryIdsString)
+    {
+        if (empty($categoryIdsString)) {
+            return [];
+        }
+
+        // Handle both comma and pipe separated values for flexibility
+        $separator = strpos($categoryIdsString, ',') !== false ? ',' : '|';
+        $categoryIdArray = explode($separator, $categoryIdsString);
+        $categoryIds = [];
+
+        foreach ($categoryIdArray as $categoryId) {
+            $categoryId = (int)trim($categoryId);
+            if ($categoryId > 0) {
+                $categoryIds[] = $categoryId;
+            }
+        }
+
+        return $categoryIds;
+    }
+
+    /**
+     * Process brand name and return brand ID
+     */
+    private function processBrandName($brandName, $brands)
+    {
+        if (empty($brandName)) {
+            return 0;
+        }
+
+        $brandName = trim($brandName);
+
+        if (isset($brands[$brandName])) {
+            return $brands[$brandName]->id;
+        }
+
+        // Create new brand if it doesn't exist
+        try {
+            $newBrand = Brands::create([
+                'name' => $brandName,
+                'slug' => \Str::slug($brandName),
+                'active' => 1,
+                'deleted' => 0
+            ]);
+            return $newBrand->id;
+        } catch (\Exception $e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Parse key:value pairs separated by pipes
+     */
+    private function parseKeyValuePairs($input)
+    {
+        if (empty($input)) {
+            return [];
+        }
+
+        $pairs = explode('|', $input);
+        $result = [];
+
+        foreach ($pairs as $pair) {
+            $pair = trim($pair);
+
+            // Skip empty pairs
+            if (empty($pair)) {
+                continue;
+            }
+
+            if (strpos($pair, ':') !== false) {
+                list($key, $value) = explode(':', $pair, 2);
+                $key = trim($key);
+                $value = trim($value);
+
+                // Only add if both key and value have content
+                if (!empty($key)) {
+                    $result[] = [
+                        'title' => $key,
+                        'description' => $value
+                    ];
+                }
+            } else {
+                // Handle pairs without colon as direct names
+                $result[] = [
+                    'title' => $pair,
+                    'description' => ''
+                ];
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Create product with all related data
+     */
+    private function createProduct($productData, $categoryIds, $brandId, $specifications, $productDetails)
+    {
+        Log::info('Creating product with data:', [
+            'product_data' => $productData,
+            'category_ids' => $categoryIds,
+            'brand_id' => $brandId,
+            'specifications' => $specifications,
+            'product_details' => $productDetails
+        ]);
+
+        DB::beginTransaction();
+
+        try {
+            // Prepare product data (only fields that exist in product table)
+            $productInsert = [
+                'product_name' => $productData['product_name'],
+                'product_desc_full' => $productData['product_desc_full'] ?? $productData['description'] ?? '',
+                'product_desc_short' => $productData['product_desc_full'] ?? $productData['description'] ?? '',
+                'product_type' => 1, // Simple product
+                'product_vender_id' => auth()->id(),
+                'product_created_by' => auth()->id(),
+                'product_brand_id' => $brandId,
+                'created_at' => now(),
+                'product_unique_iden' => -1,
+                'product_status' => ($productData['active'] ?? 0) ? 1 : 0,
+                'product_vendor_status' => 0,
+                'product_deleted' => 0,
+                'product_variation_type' => 1,
+                'product_taxable' => 1,
+                'activity_id' => 1,
+                'shipment_and_policies' => $productData['shipment_and_policies'] ?? '',
+                'new_arrival' => ($productData['new_arrival'] ?? 0) ? 1 : 0,
+                'extra_info' => $productData['extra_info'] ?? '',
+                'extra_info_title' => $productData['extra_info_title'] ?? '',
+                'product_code' => $productData['product_code'] ?? ''
+            ];
+
+            Log::info('Inserting product with data:', $productInsert);
+
+            // Insert product
+            $productId = DB::table('product')->insertGetId($productInsert);
+
+            Log::info('Product inserted with ID:', ['product_id' => $productId]);
+
+            // Insert product categories
+            foreach ($categoryIds as $categoryId) {
+                DB::table('product_category')->insert([
+                    'product_id' => $productId,
+                    'category_id' => $categoryId
+                ]);
+            }
+
+            // Insert product inventory (using existing table structure)
+            DB::table('product_selected_attribute_list')->insert([
+                'product_id' => $productId,
+                'regular_price' => $productData['regular_price'],
+                'sale_price' => $productData['sale_price'],
+                'stock_quantity' => $productData['stock_quantity'],
+                'pr_code' => $productData['product_code'] ?? '',
+                'weight' => $productData['weight'] ?? 0,
+                'length' => $productData['length'] ?? 0,
+                'width' => $productData['width'] ?? 0,
+                'height' => $productData['height'] ?? 0,
+                'barcode' => $productData['bar_code'] ?? '',
+                'product_full_descr' => $productData['product_full_descr'] ?? '',
+                'manage_stock' => 1,
+                'stock_status' => 1,
+                'taxable' => 1
+            ]);
+
+            Log::info('Product inventory inserted for product:', ['product_id' => $productId]);
+
+            // Insert specifications
+            foreach ($specifications as $spec) {
+                DB::table('product_specifications')->insert([
+                    'product_id' => $productId,
+                    'spec_title' => $spec['title'],
+                    'spec_descp' => $spec['description']
+                ]);
+            }
+
+            Log::info('Product specifications inserted:', ['count' => count($specifications)]);
+
+            // Insert product details using ProductDetail model (consistent with variant products)
+            foreach ($productDetails as $detail) {
+                $product_detail = new ProductDetail();
+                $product_detail->product_id = $productId;
+                $product_detail->name = $detail['title'];
+                $product_detail->save();
+            }
+
+            DB::commit();
+            return $productId;
+
+        } catch (\Exception $e) {
+            DB::rollback();
+            Log::error('Product creation error: ' . $e->getMessage());
+            throw $e;
+        }
+    }
+
+    /**
+     * Get upload progress (for AJAX progress tracking)
+     */
+    public function getProgress(Request $request)
+    {
+        $sessionId = $request->get('session_id');
+        $progress = session("bulk_upload_progress_{$sessionId}", [
+            'total' => 0,
+            'processed' => 0,
+            'success' => 0,
+            'failed' => 0
+        ]);
+
+        return response()->json($progress);
+    }
+
+    /**
+     * Build category hierarchy for display
+     */
+    private function buildCategoryHierarchy($categories)
+    {
+        $hierarchy = [];
+        $categoriesById = $categories->keyBy('id');
+
+        foreach ($categories as $category) {
+            if ($category->parent_id == 0) {
+                // Root category
+                $hierarchy[$category->id] = [
+                    'id' => $category->id,
+                    'name' => $category->name,
+                    'children' => []
+                ];
+            }
+        }
+
+        // Add children
+        foreach ($categories as $category) {
+            if ($category->parent_id > 0 && isset($hierarchy[$category->parent_id])) {
+                $hierarchy[$category->parent_id]['children'][] = [
+                    'id' => $category->id,
+                    'name' => $category->name,
+                    'parent_name' => $categoriesById[$category->parent_id]->name ?? ''
+                ];
+            }
+        }
+
+        return $hierarchy;
+    }
+
+    /**
+     * Debug function to analyze uploaded file structure
+     */
+    public function debugFile(Request $request)
+    {
+        try {
+            $file = $request->file('bulk_file');
+            $data = Excel::toArray([], $file);
+
+            $response = [
+                'success' => true,
+                'file_info' => [
+                    'name' => $file->getClientOriginalName(),
+                    'size' => $file->getSize(),
+                    'mime_type' => $file->getMimeType()
+                ],
+                'sheet_count' => count($data),
+                'first_sheet_rows' => count($data[0] ?? []),
+                'headers' => $data[0][0] ?? [],
+                'sample_rows' => array_slice($data[0] ?? [], 0, 3),
+                'expected_headers' => ['product_name*', 'category_names*', 'brand_name', 'product_desc_full', 'regular_price*', 'sale_price*', 'stock_quantity*']
+            ];
+
+            return response()->json($response);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'error' => $e->getMessage()
+            ]);
+        }
+    }
+}
